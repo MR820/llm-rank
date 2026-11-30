@@ -28,3 +28,6 @@ posts/
 acme-www/
 *.lock
 *.jsonl
+
+# operational notes, kept only on the host that runs the site
+HANDOVER.md
