@@ -2,7 +2,8 @@
 
 面向中文读者的大模型公开榜单汇总站。站点按来源分页展示模型总榜和开源模型榜，只汇总已公开的排名与分数，不编造数据。
 
-公开地址：https://rank.seqandchem.com/
+- 在线站点：https://rank.seqandchem.com/
+- 源码仓库：https://github.com/MR820/llm-rank
 
 ## 项目说明
 

@@ -36,6 +36,13 @@ PAGES = {
     "rank": "模型排名",
     "open": "开源模型排名",
 }
+BRAND = "榜单跟踪"
+GITHUB_REPO = "https://github.com/MR820/llm-rank"
+OG_IMAGE_PATH = Path(__file__).resolve().parent / "og.png"
+# Google Search Console / Bing Webmaster HTML or XML verification files live here,
+# not in git. Only exact well-known filenames are served from the site root.
+VERIFY_ROOT = Path("/var/lib/llm-rank/verify")
+VERIFY_NAME_RE = re.compile(r"^(google[a-z0-9]+\.html|BingSiteAuth\.xml)$")
 
 
 
@@ -172,7 +179,38 @@ def render_slot(slot_id):
     )
 
 
-def page(title, body, current="", description="", path="/", document_title="", crumbs=None, robots="", ld=None):
+def branded_title(title):
+    """Put the site name in the document title for search and social snippets."""
+    text = (title or "").strip() or BRAND
+    suffix = " · " + BRAND
+    if text == BRAND or text.endswith(suffix):
+        return text
+    return text + suffix
+
+
+def breadcrumb_ld(crumbs):
+    if not crumbs:
+        return None
+    elements = []
+    for i, (href, label) in enumerate(crumbs, 1):
+        item = {"@type": "ListItem", "position": i, "name": label}
+        if href and i < len(crumbs):
+            item["item"] = SITE + href
+        elements.append(item)
+    return {"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": elements}
+
+
+def json_ld_scripts(*blocks):
+    parts = []
+    for block in blocks:
+        if not block:
+            continue
+        payload = json.dumps(block, ensure_ascii=False, separators=(",", ":")).replace("<", "\u003c")
+        parts.append(f'<script type="application/ld+json">{payload}</script>')
+    return "".join(parts)
+
+
+def page(title, body, current="", description="", path="/", document_title="", crumbs=None, robots="", ld=None, og_type="website", published=""):
     nav = []
     for key, label in PAGES.items():
         cls = " on" if current == key else ""
@@ -181,7 +219,7 @@ def page(title, body, current="", description="", path="/", document_title="", c
     nav.append(f'<a class="{blog_cls}" href="/blog">专栏</a>')
     desc = description or BLURB
     canonical = SITE + (path if path.startswith("/") else "/" + path)
-    full_title = document_title or title
+    full_title = branded_title(document_title or title)
     crumb_html = ""
     if crumbs:
         bits = []
@@ -192,10 +230,13 @@ def page(title, body, current="", description="", path="/", document_title="", c
                 bits.append(f'<a href="{escape(href)}">{escape(label)}</a>')
         crumb_html = '<nav class="crumbs" aria-label="当前位置">' + " / ".join(bits) + "</nav>"
     robots_html = f'<meta name="robots" content="{escape(robots)}">' if robots else ""
-    ld_html = ""
-    if ld:
-        payload = json.dumps(ld, ensure_ascii=False).replace("<", "\\u003c")
-        ld_html = f'<script type="application/ld+json">{payload}</script>'
+    og = (og_type or "website").strip() or "website"
+    published_html = ""
+    if og == "article" and published:
+        published_html = f'<meta property="article:published_time" content="{escape(published)}">'
+    image = SITE + "/og.png"
+    ld_blocks = ld if isinstance(ld, (list, tuple)) else ([ld] if ld else [])
+    ld_html = json_ld_scripts(*ld_blocks, breadcrumb_ld(crumbs))
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -206,16 +247,23 @@ def page(title, body, current="", description="", path="/", document_title="", c
 {robots_html}
 <link rel="canonical" href="{escape(canonical)}">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/x-icon" href="/favicon.ico">
 <link rel="alternate" type="application/rss+xml" title="大模型排名" href="{SITE}/feed.xml">
-<meta property="og:type" content="website">
+<meta property="og:type" content="{escape(og)}">
 <meta property="og:locale" content="zh_CN">
-<meta property="og:site_name" content="模型榜单">
+<meta property="og:site_name" content="{escape(BRAND)}">
 <meta property="og:title" content="{escape(full_title)}">
 <meta property="og:description" content="{escape(desc)}">
 <meta property="og:url" content="{escape(canonical)}">
-<meta name="twitter:card" content="summary">
+<meta property="og:image" content="{escape(image)}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="{escape(BRAND + '：大模型排名与开源模型排名')}">
+{published_html}
+<meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="{escape(full_title)}">
 <meta name="twitter:description" content="{escape(desc)}">
+<meta name="twitter:image" content="{escape(image)}">
 {ld_html}
 <style>
 :root {{ color-scheme: light; --ink:#1c1917; --muted:#57534e; --line:#e7e5e4; --bg:#fafaf9; --card:#fff; --accent:#9a3412; }}
@@ -267,7 +315,7 @@ footer {{ margin-top:28px; color:var(--muted); font-size:13px; }}
 <div class="wrap">
 {crumb_html}
 {body}
-<footer>每天 12:00（上海）同步一次。分数只来自各网站当次公开数据，同步失败的页面不会填入猜测名次。广告单独标明，不进入排名。<a href="/models">按模型查看</a> · <a href="/advertise">广告合作</a></footer>
+<footer>每天 12:00（上海）同步一次。分数只来自各网站当次公开数据，同步失败的页面不会填入猜测名次。广告单独标明，不进入排名。<a href="/models">按模型查看</a> · <a href="/advertise">广告合作</a> · <a href="{escape(GITHUB_REPO)}">源码</a></footer>
 </div>
 </body>
 </html>"""
@@ -335,7 +383,8 @@ def home(data):
         ld={
             "@context": "https://schema.org",
             "@type": "WebSite",
-            "name": "大模型排名",
+            "name": BRAND,
+            "alternateName": ["大模型排名", "开源模型排名"],
             "url": SITE,
             "inLanguage": "zh-CN",
             "description": "每天汇总公开榜上的大模型排名和开源模型排名。",
@@ -368,6 +417,29 @@ def section(data, key):
         "rank": "大模型排名，汇总盲测、综合评测和学术榜上的当前名次。",
         "open": "开源模型排名，只看开放权重模型在各公开榜上的名次。",
     }.get(key, label)
+    ld = {
+        "@context": "https://schema.org",
+        "@type": "CollectionPage",
+        "name": label,
+        "url": SITE + f"/{key}",
+        "inLanguage": "zh-CN",
+        "description": desc,
+        "isPartOf": {"@type": "WebSite", "name": BRAND, "url": SITE},
+        "mainEntity": {
+            "@type": "ItemList",
+            "itemListOrder": "https://schema.org/ItemListOrderAscending",
+            "numberOfItems": len(items),
+            "itemListElement": [
+                {
+                    "@type": "ListItem",
+                    "position": i,
+                    "name": b["title"],
+                    "url": SITE + f"/{key}/{b['key']}",
+                }
+                for i, b in enumerate(items, 1)
+            ],
+        },
+    }
     return page(
         label,
         body,
@@ -375,6 +447,7 @@ def section(data, key):
         description=desc,
         path=f"/{key}",
         crumbs=[("/", "首页"), (f"/{key}", label)],
+        ld=ld,
     )
 
 
@@ -590,6 +663,7 @@ def board_page(data, group, key, snap=""):
         "@context": "https://schema.org",
         "@type": "ItemList",
         "name": f"{b['title']} 排名",
+        "url": SITE + f"/{group}/{key}",
         "itemListOrder": "https://schema.org/ItemListOrderAscending",
         "numberOfItems": len(names),
         "itemListElement": [
@@ -605,6 +679,7 @@ def board_page(data, group, key, snap=""):
         path=f"/{group}/{key}",
         document_title=f"{b['title']} 排名",
         crumbs=[("/", "首页"), (f"/{group}", label), (f"/{group}/{key}", b["title"])],
+        robots="noindex,follow" if snap else "",
         ld=ld,
     ), 200
 
@@ -707,13 +782,22 @@ def models_page(data):
         description="按模型查看它在大模型排名和开源模型排名里的当前名次。",
         path="/models",
         crumbs=[("/", "首页"), ("/models", "按模型查看")],
+        ld={
+            "@context": "https://schema.org",
+            "@type": "CollectionPage",
+            "name": "按模型查看排名",
+            "url": SITE + "/models",
+            "inLanguage": "zh-CN",
+            "description": "按模型查看它在大模型排名和开源模型排名里的当前名次。",
+            "isPartOf": {"@type": "WebSite", "name": BRAND, "url": SITE},
+        },
     )
 
 
 def model_page(data, slug):
     rec, aliased = resolve_model(data, slug)
     if not rec:
-        return page("没有这个模型", "<p>当前榜单里没有这个名字。</p>"), 404
+        return page("没有这个模型", "<p>当前榜单里没有这个名字。</p>", robots="noindex"), 404
     if aliased:
         return rec, 301
     name = rec["name"]
@@ -758,12 +842,35 @@ def model_page(data, slug):
 {related_html}
 <p class="muted"><a href="/models">全部模型</a></p>
 """
+    ld = {
+        "@context": "https://schema.org",
+        "@type": "WebPage",
+        "name": f"{name} 排名",
+        "url": SITE + f"/model/{rec['slug']}",
+        "inLanguage": "zh-CN",
+        "description": f"{name} 在大模型排名和开源模型排名中的当前名次。",
+        "isPartOf": {"@type": "WebSite", "name": BRAND, "url": SITE},
+        "mainEntity": {
+            "@type": "ItemList",
+            "name": f"{name} 在各榜的名次",
+            "itemListElement": [
+                {
+                    "@type": "ListItem",
+                    "position": i,
+                    "name": f"{hit['label']}第 {hit['rank']} 名",
+                    "url": SITE + f"/{hit['page']}/{hit['key']}",
+                }
+                for i, hit in enumerate(rec["hits"], 1)
+            ],
+        },
+    }
     return page(
         f"{name} 排名",
         body,
         description=f"{name} 在大模型排名和开源模型排名中的当前名次。",
         path=f"/model/{rec['slug']}",
         crumbs=[("/", "首页"), ("/models", "按模型查看"), (f"/model/{rec['slug']}", name)],
+        ld=ld,
     ), 200
 
 
@@ -817,9 +924,11 @@ def rss_feed(data):
         items.append(rss_item(title, link, f"{link}#{digest}", summary, rfc822(stamp)))
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?>'
-        '<rss version="2.0"><channel>'
+        '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"><channel>'
         "<title>大模型排名</title>"
         f"<link>{SITE}/</link>"
+        f'<atom:link href="{SITE}/feed.xml" rel="self" type="application/rss+xml"/>'
+        "<language>zh-CN</language>"
         "<description>每天汇总公开榜上的大模型排名和开源模型排名。</description>"
         + (f"<lastBuildDate>{escape(built)}</lastBuildDate>" if built else "")
         + "".join(items)
@@ -919,15 +1028,40 @@ def blog_list():
         description="每周一篇，讲解当前公开榜上最靠前的模型。",
         path="/blog",
         crumbs=[("/", "首页"), ("/blog", "专栏")],
+        ld={
+            "@context": "https://schema.org",
+            "@type": "Blog",
+            "name": "专栏",
+            "url": SITE + "/blog",
+            "inLanguage": "zh-CN",
+            "description": "每周一篇，讲解当前公开榜上最靠前的模型。",
+            "isPartOf": {"@type": "WebSite", "name": BRAND, "url": SITE},
+        },
     )
 
 
 def blog_post(slug):
     post = load_post(slug)
     if not post:
-        return page("没有这篇专栏", "<p>这篇专栏不存在。</p>", current="blog"), 404
+        return page("没有这篇专栏", "<p>这篇专栏不存在。</p>", current="blog", robots="noindex"), 404
     paragraphs = "".join(f"<p>{part}</p>" for part in post.get("paragraphs") or [])
     body = f'<p class="muted">{escape(post.get("published") or "")}</p>{paragraphs}<p class="muted"><a href="/blog">全部专栏</a></p>'
+    published = post.get("published") or ""
+    ld = {
+        "@context": "https://schema.org",
+        "@type": "BlogPosting",
+        "headline": post.get("title") or "专栏",
+        "description": post.get("summary") or "",
+        "inLanguage": "zh-CN",
+        "url": SITE + f"/blog/{slug}",
+        "mainEntityOfPage": SITE + f"/blog/{slug}",
+        "datePublished": published,
+        "dateModified": published,
+        "author": {"@type": "Organization", "name": BRAND, "url": SITE},
+        "publisher": {"@type": "Organization", "name": BRAND, "url": SITE},
+        "image": SITE + "/og.png",
+        "isPartOf": {"@type": "Blog", "name": "专栏", "url": SITE + "/blog"},
+    }
     return page(
         post.get("title") or "专栏",
         body,
@@ -935,6 +1069,9 @@ def blog_post(slug):
         description=post.get("summary") or "",
         path=f"/blog/{slug}",
         crumbs=[("/", "首页"), ("/blog", "专栏"), (f"/blog/{slug}", post.get("title") or slug)],
+        ld=ld,
+        og_type="article",
+        published=published,
     ), 200
 
 
@@ -1024,6 +1161,23 @@ SECURITY_HEADERS = (
 )
 
 
+def verification_file(name):
+    """Serve a Search Console / Bing Webmaster verification file from VERIFY_ROOT."""
+    if not VERIFY_NAME_RE.fullmatch(name or ""):
+        return None
+    root = VERIFY_ROOT.resolve()
+    path = (VERIFY_ROOT / name)
+    try:
+        path = path.resolve()
+        if path.parent != root:
+            return None
+        body = path.read_bytes()
+    except OSError:
+        return None
+    ctype = "text/xml; charset=utf-8" if name.endswith(".xml") else "text/html; charset=utf-8"
+    return 200, ctype, body
+
+
 def favicon_ico():
     """A tiny 16x16 ICO matching the SVG mark. No third-party tools."""
     import struct
@@ -1050,7 +1204,9 @@ def cache_for(path, status, ctype):
         return "no-store"
     if path in ("/healthz", "/readyz") or path.startswith("/.well-known/acme-challenge/"):
         return "no-store"
-    if path in ("/favicon.svg", "/favicon.ico"):
+    if VERIFY_NAME_RE.fullmatch(path.lstrip("/")):
+        return "no-store"
+    if path in ("/favicon.svg", "/favicon.ico", "/og.png"):
         return "public, max-age=86400"
     if path == f"/{INDEXNOW_KEY}.txt" or path == "/robots.txt":
         return "public, max-age=86400"
@@ -1118,6 +1274,14 @@ class Handler(BaseHTTPRequestHandler):
             return 200, "image/svg+xml", FAVICON_SVG, ()
         if path == "/favicon.ico":
             return 200, "image/x-icon", favicon_ico(), ()
+        if path == "/og.png":
+            try:
+                return 200, "image/png", OG_IMAGE_PATH.read_bytes(), ()
+            except OSError:
+                return 404, "text/plain; charset=utf-8", b"missing\n", ()
+        verify = verification_file(path.lstrip("/"))
+        if verify is not None:
+            return verify[0], verify[1], verify[2], (("Cache-Control", "no-store"),)
         data = load()
         if path == "/readyz":
             status, body = ready_status(data)
@@ -1127,7 +1291,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/feed.xml":
             return 200, "application/rss+xml; charset=utf-8", rss_feed(data), ()
         if path == "/robots.txt":
-            text = "User-agent: *\nAllow: /\nSitemap: https://rank.seqandchem.com/sitemap.xml\n"
+            text = (
+                "User-agent: *\n"
+                "Allow: /\n"
+                "Disallow: /healthz\n"
+                "Disallow: /readyz\n"
+                "Sitemap: https://rank.seqandchem.com/sitemap.xml\n"
+            )
             return 200, "text/plain; charset=utf-8", text.encode(), ()
         if path == "/sitemap.xml":
             return 200, "application/xml; charset=utf-8", sitemap_xml(data), ()
@@ -1157,7 +1327,7 @@ class Handler(BaseHTTPRequestHandler):
                 snap = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("snap", [""])[0]
                 html, status = board_page(data, parts[0], parts[1], snap)
             else:
-                html = page("没有这一页", "<p>没有这个地址。</p>")
+                html = page("没有这一页", "<p>没有这个地址。</p>", robots="noindex")
                 status = 404
         return status, "text/html; charset=utf-8", html.encode("utf-8"), ()
 
