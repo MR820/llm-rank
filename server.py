@@ -1218,9 +1218,10 @@ def cache_for(path, status, ctype):
 class Handler(BaseHTTPRequestHandler):
     server_version = "rank"
     sys_version = ""
-
-
     protocol_version = "HTTP/1.1"
+
+    def version_string(self):
+        return "rank"
 
     def do_HEAD(self):
         self._respond(write_body=False)
@@ -1335,8 +1336,13 @@ class Handler(BaseHTTPRequestHandler):
         print("%s - %s" % (self.address_string(), fmt % args))
 
 
+class RankServer(ThreadingHTTPServer):
+    # Default TCPServer backlog is 5; a short crawl burst can otherwise be refused.
+    request_queue_size = 128
+
+
 def serve(port, context=None):
-    httpd = ThreadingHTTPServer((HOST, port), Handler)
+    httpd = RankServer((HOST, port), Handler)
     if context is not None:
         httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
     httpd.serve_forever()

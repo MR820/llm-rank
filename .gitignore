@@ -31,3 +31,8 @@ acme-www/
 
 # operational notes, kept only on the host that runs the site
 HANDOVER.md
+
+# webmaster verification files (kept only on the host)
+verify/
+BingSiteAuth.xml
+google*.html

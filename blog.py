@@ -252,6 +252,8 @@ def write_post():
 
 
 if __name__ == "__main__":
+    now = datetime.now(SH)
+    print(f"===== blog start {now.strftime('%a %b %d %H:%M:%S')} CST {now.year} =====", flush=True)
     lock = acquire_lock()
     try:
         write_post()
