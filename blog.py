@@ -8,17 +8,11 @@ import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from common import acquire_lock
+from common import SITE, acquire_lock, model_slug, submit_indexnow
 
 DATA = Path("/var/lib/llm-rank/boards.json")
 POSTS = DATA.parent / "posts"
 SH = timezone(timedelta(hours=8))
-
-
-def model_slug(name):
-    text = re.sub(r"\s+", " ", str(name)).strip().lower().replace(" ", "-")
-    text = re.sub(r"[^0-9a-z\u4e00-\u9fff.+_-]", "", text)
-    return text[:96] or "model"
 
 
 def link_model(name):
@@ -248,6 +242,13 @@ def write_post():
     index.insert(0, {"slug": slug, "title": post["title"], "published": post["published"], "summary": summary})
     index_path.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"wrote {slug}", flush=True)
+    _ok, detail = submit_indexnow([
+        f"{SITE}/blog/{slug}",
+        SITE + "/blog",
+        SITE + "/feed.xml",
+        SITE + "/",
+    ])
+    print(f"indexnow {detail}", flush=True)
 
 
 if __name__ == "__main__":

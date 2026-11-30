@@ -10,7 +10,16 @@ from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from common import score_index
+from common import (
+    INDEXNOW_KEY,
+    lastmod_day,
+    model_family_key,
+    model_merge_key,
+    model_slug,
+    parse_rank_value,
+    rfc822,
+    score_index,
+)
 
 DATA = Path("/var/lib/llm-rank/boards.json")
 ADS = DATA.parent / "ads.json"
@@ -22,7 +31,6 @@ HOST = "0.0.0.0"
 PORT = 80
 
 SITE = "https://rank.seqandchem.com"
-INDEXNOW_KEY = "8f3c1e0a7b2d4e6f9a1c3d5e7f902468"
 BLURB = "每天中午汇总 Arena、Artificial Analysis、LiveBench、Epoch、Hugging Face、司南等公开榜。模型总榜和开源榜分开，每一页都写明跟踪的网站。"
 PAGES = {
     "rank": "模型排名",
@@ -197,6 +205,7 @@ def page(title, body, current="", description="", path="/", document_title="", c
 <meta name="description" content="{escape(desc)}">
 {robots_html}
 <link rel="canonical" href="{escape(canonical)}">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="alternate" type="application/rss+xml" title="大模型排名" href="{SITE}/feed.xml">
 <meta property="og:type" content="website">
 <meta property="og:locale" content="zh_CN">
@@ -233,6 +242,12 @@ table {{ width:100%; border-collapse:collapse; background:#fff; font-size:14px; 
 th, td {{ text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; }}
 th {{ font-size:12px; letter-spacing:.04em; color:var(--muted); font-weight:600; }}
 td.num, th.num {{ text-align:right; font-variant-numeric:tabular-nums; }}
+.table-wrap {{ overflow-x:auto; -webkit-overflow-scrolling:touch; }}
+.delta {{ white-space:nowrap; font-variant-numeric:tabular-nums; }}
+.delta.up {{ color:#166534; }}
+.delta.down {{ color:#9a3412; }}
+.snap-form {{ margin:12px 0; display:flex; flex-wrap:wrap; gap:8px; align-items:center; }}
+.snap-form button {{ font:inherit; padding:4px 12px; border:1px solid var(--line); background:#fff; border-radius:6px; cursor:pointer; }}
 .err {{ background:#fff7ed; border:1px solid #fed7aa; padding:12px; }}
 .ad {{ margin:14px 0; padding:10px 12px; background:#fff; border:1px dashed var(--line); }}
 .ad .tag {{ font-size:12px; letter-spacing:.06em; color:var(--muted); }}
@@ -273,6 +288,20 @@ def rows_as_of(board):
     return board.get("fetched_at") or ""
 
 
+def board_card_state(board):
+    """Card copy for home and section pages. Distinguishes unchanged vs failed keep."""
+    count = len(board.get("rows") or [])
+    rows_txt = f"{count} 行"
+    if board.get("kept_previous") or board.get("error"):
+        until = rows_as_of(board)
+        if until:
+            return f"本次拉取失败，仍是上一份。名次截至 {until} · {rows_txt}"
+        return f"本次拉取失败，仍是上一份 · {rows_txt}"
+    if board.get("changed") is False:
+        return f"来源未变，沿用上一份 · {rows_txt}"
+    return f"已同步 · {rows_txt}"
+
+
 def home(data):
 
     synced = escape(data.get("synced_at") or "尚未同步")
@@ -283,15 +312,11 @@ def home(data):
     for key, label in PAGES.items():
         cards = []
         for b in by.get(key, []):
-            if b.get("kept_previous") or b.get("error"):
-                until = rows_as_of(b)
-                state = f"本次同步失败，名次截至 {until}" if until else "本次同步失败"
-            else:
-                state = "已同步"
+            state = board_card_state(b)
             cards.append(
                 f'<a class="card" href="/{escape(key)}/{escape(b["key"])}">'
                 f'<strong>{escape(b["title"])}</strong>'
-                f'<span class="muted">{escape(state)} · {len(b.get("rows") or [])} 行</span></a>'
+                f'<span class="muted">{escape(state)}</span></a>'
             )
         blocks.append(f"<h2>{escape(label)}</h2><div class='cards'>{''.join(cards)}</div>")
     body = (
@@ -327,10 +352,12 @@ def section(data, key):
         about = parts[0] if parts else ""
         if len(about) < 18 and len(parts) > 1:
             about = about + "。" + parts[1]
+        state = board_card_state(b)
+        detail = " · ".join(part for part in (about, state) if part)
         cards.append(
             f'<a class="card" href="/{escape(key)}/{escape(b["key"])}">'
             f'<strong>{escape(b["title"])}</strong>'
-            f'<span class="muted">{escape(about)}</span></a>'
+            f'<span class="muted">{escape(detail)}</span></a>'
         )
     body = (
         f"<p>{escape(label)}按来源分开。点进一张榜看名次，点模型名看它在各榜的位置。</p>"
@@ -373,6 +400,59 @@ def load_snapshot(group, key, sid):
         return None
 
 
+def previous_snapshot(group, key, snap=""):
+    """The snapshot immediately older than the view (current, or ?snap=)."""
+    snaps = []
+    for item in history_index().get(f"{group}/{key}") or []:
+        sid = item.get("id") or ""
+        if re.fullmatch(r"\d{8}T\d{6}", sid):
+            snaps.append(item)
+    if not snaps:
+        return None
+    if snap:
+        ids = [item["id"] for item in snaps]
+        if snap in ids:
+            index = ids.index(snap)
+            if index + 1 < len(ids):
+                return snaps[index + 1]
+        return None
+    if len(snaps) >= 2:
+        return snaps[1]
+    return None
+
+
+def rank_map(columns, rows):
+    """Map merge_key -> official rank value (not the row index)."""
+    cols = list(columns or [])
+    model_at = next((i for i, col in enumerate(cols) if col == "模型"), None)
+    rank_at = next((i for i, col in enumerate(cols) if col in ("排名", "总榜名次")), 0)
+    out = {}
+    if model_at is None:
+        return out
+    for row in rows or []:
+        if model_at >= len(row):
+            continue
+        name = str(row[model_at]).strip()
+        if not name:
+            continue
+        rank = parse_rank_value(row[rank_at] if rank_at < len(row) else "")
+        out[model_merge_key(name)] = rank
+    return out
+
+
+def rank_delta_html(current, previous):
+    if current is None:
+        return "<span class=\"delta\" title=\"这一行没有可比较的名次\">—</span>"
+    if previous is None:
+        return "<span class=\"delta\">新</span>"
+    change = previous - current
+    if change > 0:
+        return f"<span class=\"delta up\" title=\"比上一份上升 {change} 位\">↑{change}</span>"
+    if change < 0:
+        return f"<span class=\"delta down\" title=\"比上一份下降 {abs(change)} 位\">↓{abs(change)}</span>"
+    return "<span class=\"delta\" title=\"名次未变\">—</span>"
+
+
 def board_page(data, group, key, snap=""):
     b = next((x for x in data.get("boards") or [] if x["page"] == group and x["key"] == key), None)
     label = PAGES.get(group, "")
@@ -388,6 +468,12 @@ def board_page(data, group, key, snap=""):
     cols = shown.get("columns") or b.get("columns") or []
     model_col = next((i for i, col in enumerate(cols) if col == "模型"), None)
 
+    prev_meta = previous_snapshot(group, key, snap)
+    prev_body = load_snapshot(group, key, prev_meta["id"]) if prev_meta else None
+    prev_ranks = rank_map((prev_body or {}).get("columns") or cols, (prev_body or {}).get("rows") or [])
+    show_delta = bool(prev_ranks)
+    rank_at = next((i for i, col in enumerate(cols) if col in ("排名", "总榜名次")), 0)
+
     def cell(tag, i, value):
         cls = " class=\"num\"" if i else ""
         text = str(value)
@@ -397,12 +483,39 @@ def board_page(data, group, key, snap=""):
         return f"<{tag}{cls}>{escape(text)}</{tag}>"
 
     head = "".join(cell("th", i, c) for i, c in enumerate(cols))
+    if show_delta:
+        head += '<th class="num">较上次</th>'
     body_rows = []
     for row in rows:
-        body_rows.append("<tr>" + "".join(cell("td", i, value) for i, value in enumerate(row)) + "</tr>")
-    table = f"<table><thead><tr>{head}</tr></thead><tbody>{''.join(body_rows)}</tbody></table>" if rows else ""
+        cells = "".join(cell("td", i, value) for i, value in enumerate(row))
+        if show_delta:
+            name = str(row[model_col]).strip() if model_col is not None and model_col < len(row) else ""
+            current_rank = parse_rank_value(row[rank_at] if rank_at < len(row) else "")
+            previous_rank = prev_ranks.get(model_merge_key(name)) if name else None
+            cells += f'<td class="num">{rank_delta_html(current_rank, previous_rank)}</td>'
+        body_rows.append("<tr>" + cells + "</tr>")
+    table = (
+        f"<div class=\"table-wrap\"><table><thead><tr>{head}</tr></thead>"
+        f"<tbody>{''.join(body_rows)}</tbody></table></div>"
+        if rows else ""
+    )
+    compared = ""
+    if show_delta and prev_meta:
+        compared = f'<p class="muted">名次升降相对 {escape(prev_meta.get("at") or prev_meta.get("id"))} 的快照，按来源名次计算，不是按表格行号。</p>'
     err = f"<div class='err'>这次同步没有拿到榜单：{escape(b.get('error') or '')}</div>" if b.get("error") else ""
-    note = f"<p class='muted'>{escape(shown.get('note') or b.get('note') or '')}</p>" if (shown.get("note") or b.get("note")) else ""
+    raw_note = shown.get("note") or b.get("note") or ""
+    if group == "open" and key == "opencompass":
+        raw_note = re.sub(
+            r"官网这张学术开源评测集含对照用的闭源或 API 模型，这一页只保留官方标记为开源的行（已去掉 (\d+) 行）",
+            r"已去掉 \1 行",
+            raw_note,
+        )
+        raw_note = re.sub(
+            r"已按官方 OpenSource 过滤对照用闭源/API，去掉 (\d+) 行",
+            r"已去掉 \1 行",
+            raw_note,
+        )
+    note = f"<p class='muted'>{escape(raw_note)}</p>" if raw_note else ""
     snaps = history_index().get(f"{group}/{key}") or b.get("snapshots") or []
     options = ['<option value="">当前排名</option>']
     for item in snaps:
@@ -416,8 +529,9 @@ def board_page(data, group, key, snap=""):
             f'<option value="{escape(sid)}"{selected}>{escape(item.get("at") or sid)} · {mark}</option>'
         )
     picker = (
-        f'<form method="get" action="/{escape(group)}/{escape(key)}">'
+        f'<form class="snap-form" method="get" action="/{escape(group)}/{escape(key)}">'
         f'<label>回溯 <select name="snap" onchange="this.form.submit()">{"".join(options)}</select></label>'
+        f'<button type="submit">查看</button>'
         f'</form>'
     )
     if viewing:
@@ -451,8 +565,7 @@ def board_page(data, group, key, snap=""):
         )
     elif group == "open" and key == "opencompass":
         gap = (
-            '<p class="source">官网这张学术开源评测集含对照用的非开源模型。'
-            '这一页只保留官方标记为开源的行，名次按平均分在开源模型中重排。</p>'
+            '<p class="source">名次按平均分在开源模型中重排，不沿用含对照行的原名次。</p>'
         )
     body = f"""
 <p class="muted"><a href="/{escape(group)}">{escape(label)}</a></p>
@@ -465,7 +578,7 @@ def board_page(data, group, key, snap=""):
 {gap}
 {render_slot("board-banner")}
 <p class="muted">记录时间：{escape(shown.get("at") or rows_as_of(shown if viewing else b) or "")} · {len(rows)} 行</p>
-{note}{err}{table}
+{compared}{note}{err}{table}
 """
     desc = (b.get("about") or BLURB)[:160]
     names = []
@@ -509,14 +622,9 @@ def mailto_quote(contact, slot_name):
     return f"mailto:{contact}?{query}"
 
 
-def model_slug(name):
-    text = re.sub(r"\s+", " ", str(name)).strip().lower().replace(" ", "-")
-    text = re.sub(r"[^0-9a-z\u4e00-\u9fff.+_-]", "", text)
-    return text[:96] or "model"
-
-
 def model_index(data):
-    found = {}
+    """Group visibly identical names (spaces/hyphens before a version) under one slug."""
+    buckets = {}
     for board in data.get("boards") or []:
         cols = board.get("columns") or []
         if "模型" not in cols:
@@ -529,8 +637,9 @@ def model_index(data):
             name = str(row[name_at]).strip()
             if not name:
                 continue
-            slug = model_slug(name)
-            rec = found.setdefault(slug, {"name": name, "hits": []})
+            key = model_merge_key(name)
+            rec = buckets.setdefault(key, {"names": {}, "hits": []})
+            rec["names"][name] = rec["names"].get(name, 0) + 1
             rec["hits"].append({
                 "page": board.get("page"),
                 "key": board.get("key"),
@@ -538,15 +647,50 @@ def model_index(data):
                 "label": PAGES.get(board.get("page"), ""),
                 "rank": row[0] if row else "",
                 "score": row[score_at] if score_at is not None and score_at < len(row) else "",
+                "name": name,
             })
+    found = {}
+    alias_to_slug = {}
+    for rec in buckets.values():
+        names = rec["names"]
+        slug_counts = {}
+        for name, count in names.items():
+            slug_counts[model_slug(name)] = slug_counts.get(model_slug(name), 0) + count
+        canon_slug = max(slug_counts, key=lambda s: (slug_counts[s], -len(s)))
+        candidates = [name for name in names if model_slug(name) == canon_slug]
+        canon_name = max(
+            candidates,
+            key=lambda name: (names[name], 0 if name.islower() else 1, len(name)),
+        )
+        aliases = {model_slug(name) for name in names}
+        rec["name"] = canon_name
+        rec["slug"] = canon_slug
+        rec["aliases"] = aliases
+        rec["display_names"] = sorted(names, key=lambda n: (-names[n], n.lower()))
+        rec["family"] = model_family_key(canon_name)
+        found[canon_slug] = rec
+        for slug in aliases:
+            alias_to_slug[slug] = canon_slug
+    for rec in found.values():
+        rec["alias_to_slug"] = alias_to_slug
     return found
+
+
+def resolve_model(data, slug):
+    index = model_index(data)
+    if slug in index:
+        return index[slug], False
+    for rec in index.values():
+        if slug in rec["aliases"]:
+            return rec, True
+    return None, False
 
 
 def models_page(data):
     items = sorted(model_index(data).values(), key=lambda rec: rec["name"].lower())
     cards = []
     for rec in items:
-        slug = model_slug(rec["name"])
+        slug = rec.get("slug") or model_slug(rec["name"])
         boards = "、".join(hit["label"] for hit in rec["hits"][:3])
         cards.append(
             f'<a class="card" href="/model/{escape(slug)}">'
@@ -567,41 +711,93 @@ def models_page(data):
 
 
 def model_page(data, slug):
-    rec = model_index(data).get(slug)
+    rec, aliased = resolve_model(data, slug)
     if not rec:
         return page("没有这个模型", "<p>当前榜单里没有这个名字。</p>"), 404
+    if aliased:
+        return rec, 301
     name = rec["name"]
     rows = []
     for hit in rec["hits"]:
+        shown = hit.get("name") or name
+        extra = f" <span class=\"muted\">({escape(shown)})</span>" if shown != name else ""
         rows.append(
             "<tr>"
             f"<td>{escape(hit['label'])}</td>"
-            f"<td><a href='/{escape(hit['page'])}/{escape(hit['key'])}'>{escape(hit['title'])}</a></td>"
+            f"<td><a href='/{escape(hit['page'])}/{escape(hit['key'])}'>{escape(hit['title'])}</a>{extra}</td>"
             f"<td class='num'>{escape(str(hit['rank']))}</td>"
             f"<td class='num'>{escape(str(hit['score']))}</td>"
             "</tr>"
         )
     places = "、".join(f"{hit['label']}第 {hit['rank']} 名" for hit in rec["hits"][:4])
+    also = [n for n in rec.get("display_names") or [] if n != name]
+    also_html = ""
+    if also:
+        also_html = "<p class=\"muted\">来源里的写法还有：" + "、".join(escape(n) for n in also) + "。</p>"
+    related = []
+    family = rec.get("family") or model_family_key(name)
+    for other in model_index(data).values():
+        if other["slug"] == rec["slug"]:
+            continue
+        if other.get("family") == family:
+            related.append(other)
+    related_html = ""
+    if related:
+        links = "、".join(
+            f"<a href=\"/model/{escape(item['slug'])}\">{escape(item['name'])}</a>"
+            for item in sorted(related, key=lambda item: item["name"].lower())
+        )
+        related_html = f"<p>相关名称：{links}</p>"
     body = f"""
 <p>{escape(name)} 当前{escape(places)}。</p>
-<table>
+{also_html}
+<div class="table-wrap"><table>
 <thead><tr><th>栏目</th><th>榜单</th><th class="num">名次</th><th class="num">该榜主分</th></tr></thead>
 <tbody>{''.join(rows)}</tbody>
-</table>
+</table></div>
+{related_html}
 <p class="muted"><a href="/models">全部模型</a></p>
 """
     return page(
         f"{name} 排名",
         body,
         description=f"{name} 在大模型排名和开源模型排名中的当前名次。",
-        path=f"/model/{slug}",
-        crumbs=[("/", "首页"), ("/models", "按模型查看"), (f"/model/{slug}", name)],
+        path=f"/model/{rec['slug']}",
+        crumbs=[("/", "首页"), ("/models", "按模型查看"), (f"/model/{rec['slug']}", name)],
     ), 200
+
+
+def rss_item(title, link, guid, description, pub):
+    parts = [
+        "<item>",
+        f"<title>{escape(title)}</title>",
+        f"<link>{escape(link)}</link>",
+        f'<guid isPermaLink="false">{escape(guid)}</guid>',
+        f"<description>{escape(description)}</description>",
+    ]
+    if pub:
+        parts.append(f"<pubDate>{escape(pub)}</pubDate>")
+    parts.append("</item>")
+    return "".join(parts)
 
 
 def rss_feed(data):
     synced = data.get("synced_at") or ""
+    built = rfc822(synced)
     items = []
+    for post in load_post_index():
+        slug = post.get("slug") or ""
+        if not re.fullmatch(r"\d{4}-w\d{2}", slug):
+            continue
+        link = f"{SITE}/blog/{slug}"
+        published = post.get("published") or ""
+        items.append(rss_item(
+            post.get("title") or slug,
+            link,
+            f"{link}#{published}",
+            post.get("summary") or "",
+            rfc822(published),
+        ))
     for board in data.get("boards") or []:
         cols = board.get("columns") or []
         rows = board.get("rows") or []
@@ -616,25 +812,69 @@ def rss_feed(data):
         summary = "、".join(top)
         if summary:
             summary = "前三名：" + summary
-        items.append(
-            "<item>"
-            f"<title>{escape(title)}</title>"
-            f"<link>{escape(link)}</link>"
-            f"<guid>{escape(link)}</guid>"
-            f"<description>{escape(summary)}</description>"
-            "</item>"
-        )
+        stamp = rows_as_of(board) or board.get("fetched_at") or synced
+        digest = board.get("content_hash") or stamp
+        items.append(rss_item(title, link, f"{link}#{digest}", summary, rfc822(stamp)))
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<rss version="2.0"><channel>'
         "<title>大模型排名</title>"
         f"<link>{SITE}/</link>"
         "<description>每天汇总公开榜上的大模型排名和开源模型排名。</description>"
-        f"<lastBuildDate>{escape(synced)}</lastBuildDate>"
+        + (f"<lastBuildDate>{escape(built)}</lastBuildDate>" if built else "")
         + "".join(items)
         + "</channel></rss>"
     )
     return xml.encode("utf-8")
+
+
+def sitemap_xml(data):
+    entries = []
+
+    def add(loc, when=""):
+        day = lastmod_day(when)
+        stamp = f"<lastmod>{escape(day)}</lastmod>" if day else ""
+        entries.append(f"<url><loc>{escape(loc)}</loc>{stamp}</url>")
+
+    add(SITE + "/", data.get("synced_at") or "")
+    by_page = {}
+    for board in data.get("boards") or []:
+        by_page.setdefault(board.get("page"), []).append(board)
+        add(f"{SITE}/{board.get('page')}/{board.get('key')}", rows_as_of(board) or board.get("fetched_at") or "")
+    for key in PAGES:
+        times = [rows_as_of(board) or board.get("fetched_at") or "" for board in by_page.get(key, [])]
+        add(SITE + "/" + key, max(times) if times else data.get("synced_at") or "")
+    posts = [item for item in load_post_index() if re.fullmatch(r"\d{4}-w\d{2}", item.get("slug") or "")]
+    add(SITE + "/blog", posts[0]["published"] if posts else "")
+    for item in posts:
+        add(f"{SITE}/blog/{item['slug']}", item.get("published") or "")
+    add(SITE + "/models", data.get("synced_at") or "")
+    for rec in model_index(data).values():
+        times = []
+        for hit in rec.get("hits") or []:
+            board = next(
+                (item for item in data.get("boards") or [] if item.get("page") == hit.get("page") and item.get("key") == hit.get("key")),
+                None,
+            )
+            if board:
+                times.append(rows_as_of(board) or board.get("fetched_at") or "")
+        add(SITE + "/model/" + urllib.parse.quote(rec["slug"]), max(times) if times else data.get("synced_at") or "")
+    raw = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        + "".join(entries) + "</urlset>"
+    )
+    return raw.encode()
+
+
+FAVICON_SVG = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+    b'<rect width="32" height="32" rx="6" fill="#9a3412"/>'
+    b'<rect x="7" y="16" width="5" height="9" fill="#fff"/>'
+    b'<rect x="14" y="10" width="5" height="15" fill="#fff"/>'
+    b'<rect x="21" y="13" width="5" height="12" fill="#fff"/>'
+    b'</svg>'
+)
 
 
 def load_post_index():
@@ -772,7 +1012,57 @@ def ready_status(data):
     return 200, b"ok\n"
 
 
+SECURITY_HEADERS = (
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "strict-origin-when-cross-origin"),
+    ("X-Frame-Options", "SAMEORIGIN"),
+    (
+        "Content-Security-Policy",
+        "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; "
+        "script-src 'unsafe-inline'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'",
+    ),
+)
+
+
+def favicon_ico():
+    """A tiny 16x16 ICO matching the SVG mark. No third-party tools."""
+    import struct
+    width = 16
+    pixels = bytearray()
+    for y in range(width - 1, -1, -1):
+        for x in range(width):
+            r, g, b, a = 0x9A, 0x34, 0x12, 255
+            def bar(x0, y0, w, h):
+                return x0 <= x < x0 + w and y0 <= y < y0 + h
+            if bar(3, 8, 3, 5) or bar(7, 5, 3, 8) or bar(10, 6, 3, 7):
+                r, g, b = 255, 255, 255
+            pixels.extend((b, g, r, a))
+    xor = bytes(pixels)
+    and_mask = b"\x00" * (4 * width)
+    dib = struct.pack("<IiiHHIIiiII", 40, width, width * 2, 1, 32, 0, len(xor), 0, 0, 0, 0)
+    image = dib + xor + and_mask
+    entry = struct.pack("<BBBBHHII", width, width, 0, 0, 1, 32, len(image), 6 + 16)
+    return struct.pack("<HHH", 0, 1, 1) + entry + image
+
+
+def cache_for(path, status, ctype):
+    if status >= 400:
+        return "no-store"
+    if path in ("/healthz", "/readyz") or path.startswith("/.well-known/acme-challenge/"):
+        return "no-store"
+    if path in ("/favicon.svg", "/favicon.ico"):
+        return "public, max-age=86400"
+    if path == f"/{INDEXNOW_KEY}.txt" or path == "/robots.txt":
+        return "public, max-age=86400"
+    if path in ("/feed.xml", "/sitemap.xml"):
+        return "public, max-age=300"
+    return "public, max-age=120"
+
+
 class Handler(BaseHTTPRequestHandler):
+    server_version = "rank"
+    sys_version = ""
+
 
     protocol_version = "HTTP/1.1"
 
@@ -798,11 +1088,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def _respond(self, write_body):
         status, ctype, body, extra_headers = self._build()
+        path = urllib.parse.urlparse(self.path).path
+        headers = list(SECURITY_HEADERS)
+        headers.append(("Cache-Control", cache_for(path.rstrip("/") or "/", status, ctype)))
+        for key, value in extra_headers:
+            headers = [(k, v) for k, v in headers if k.lower() != key.lower()]
+            headers.append((key, value))
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Connection", "close")
-        for key, value in extra_headers:
+        for key, value in headers:
             self.send_header(key, value)
         self.end_headers()
         if write_body:
@@ -818,6 +1114,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/healthz":
             body = b"ok\n"
             return 200, "text/plain; charset=utf-8", body, ()
+        if path == "/favicon.svg":
+            return 200, "image/svg+xml", FAVICON_SVG, ()
+        if path == "/favicon.ico":
+            return 200, "image/x-icon", favicon_ico(), ()
         data = load()
         if path == "/readyz":
             status, body = ready_status(data)
@@ -830,23 +1130,7 @@ class Handler(BaseHTTPRequestHandler):
             text = "User-agent: *\nAllow: /\nSitemap: https://rank.seqandchem.com/sitemap.xml\n"
             return 200, "text/plain; charset=utf-8", text.encode(), ()
         if path == "/sitemap.xml":
-            urls = [SITE + "/", SITE + "/rank", SITE + "/open", SITE + "/models", SITE + "/blog"]
-            for item in load_post_index():
-                if re.fullmatch(r"\d{4}-w\d{2}", item.get("slug") or ""):
-                    urls.append(f"{SITE}/blog/{item['slug']}")
-            for b in data.get("boards") or []:
-                urls.append(f"{SITE}/{b['page']}/{b['key']}")
-            for slug in model_index(data):
-                urls.append(SITE + "/model/" + urllib.parse.quote(slug))
-            lastmod = escape((data.get("synced_at") or "")[:10])
-            stamp = f"<lastmod>{lastmod}</lastmod>" if lastmod else ""
-            items = "".join(f"<url><loc>{escape(u)}</loc>{stamp}</url>" for u in urls)
-            raw = (
-                '<?xml version="1.0" encoding="UTF-8"?>'
-                '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-                + items + "</urlset>"
-            ).encode()
-            return 200, "application/xml; charset=utf-8", raw, ()
+            return 200, "application/xml; charset=utf-8", sitemap_xml(data), ()
         status = 200
         if path == "/":
             html = home(data)
@@ -863,7 +1147,12 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/advertise":
                 html = advertise_page()
             elif len(parts) == 2 and parts[0] == "model":
-                html, status = model_page(data, urllib.parse.unquote(parts[1]))
+                want = urllib.parse.unquote(parts[1])
+                rec, aliased = resolve_model(data, want)
+                if rec and aliased:
+                    loc = "/model/" + urllib.parse.quote(rec["slug"])
+                    return 301, "text/plain; charset=utf-8", b"moved\n", (("Location", loc),)
+                html, status = model_page(data, want)
             elif len(parts) == 2 and parts[0] in PAGES:
                 snap = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("snap", [""])[0]
                 html, status = board_page(data, parts[0], parts[1], snap)

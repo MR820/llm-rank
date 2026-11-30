@@ -15,7 +15,7 @@ import urllib.request
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
-from common import acquire_lock, primary_hash
+from common import acquire_lock, primary_hash, submit_indexnow, SITE
 
 DATA = Path(__import__("os").environ.get("LLM_RANK_DATA", "/var/lib/llm-rank/boards.json"))
 HIST = DATA.parent / "history"
@@ -596,7 +596,7 @@ def fetch_opencompass():
         raise RuntimeError("司南开源榜 OverallTable 是空的")
     note = f"{current.get('month')} 更新于 {current.get('updateTime')}"
     if skipped:
-        note += f"。官网这张学术开源评测集含对照用的闭源或 API 模型，这一页只保留官方标记为开源的行（已去掉 {skipped} 行）"
+        note += f"。已去掉 {skipped} 行对照用闭源/API"
     return rows, note
 
 
@@ -866,6 +866,13 @@ def run():
     if failed:
         line += " fail=" + ",".join(failed)
     print(line, flush=True)
+    changed = [item for item in boards if item.get("changed")]
+    if changed:
+        urls = [SITE + "/", SITE + "/rank", SITE + "/open", SITE + "/models", SITE + "/feed.xml", SITE + "/sitemap.xml"]
+        for item in changed:
+            urls.append(f"{SITE}/{item.get('page')}/{item.get('key')}")
+        _ok, detail = submit_indexnow(urls)
+        print(f"indexnow changed={len(changed)} {detail}", flush=True)
 
 
 def snapshot_only():

@@ -5,6 +5,9 @@ import fcntl
 import hashlib
 import json
 import os
+import re
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 RANK_COL_NAMES = ("排名", "总榜名次")
@@ -91,3 +94,125 @@ def acquire_lock(path=None):
         print("locked: another sync or blog run is in progress", flush=True)
         raise SystemExit(1)
     return fh
+
+
+INDEXNOW_KEY = "8f3c1e0a7b2d4e6f9a1c3d5e7f902468"
+INDEXNOW_ENDPOINT = "https://api.indexnow.org/indexnow"
+SITE = "https://rank.seqandchem.com"
+
+
+def model_slug(name):
+    """URL slug for a single display name. Spaces become hyphens; punctuation is stripped."""
+    text = re.sub(r"\s+", " ", str(name)).strip().lower().replace(" ", "-")
+    text = re.sub(r"[^0-9a-z\u4e00-\u9fff.+_-]", "", text)
+    return text[:96] or "model"
+
+
+def _normalize_model_name(name):
+    text = str(name).strip()
+    text = text.replace("\u2013", "-").replace("\u2014", "-").replace("\u2212", "-").replace("_", "-")
+    return re.sub(r"\s+", " ", text)
+
+
+def model_merge_key(name):
+    """Light alias key: unify dashes and glue letter-to-version spaces/hyphens.
+
+    "Qwen 3.8 Max" and "Qwen3.8 Max" share a key. Qualifiers such as (High)
+    remain distinct.
+    """
+    text = _normalize_model_name(name).lower()
+    text = re.sub(r"([a-z\u4e00-\u9fff])[\s-]+(?=\d)", r"\1", text)
+    text = text.replace(" ", "-")
+    text = re.sub(r"-{2,}", "-", text)
+    text = re.sub(r"[^0-9a-z\u4e00-\u9fff.+_-]", "", text)
+    return text.strip("-")[:96] or "model"
+
+
+def model_family_key(name):
+    """Looser key for 'related names' links. Strips parentheticals and a trailing High."""
+    text = _normalize_model_name(name)
+    text = re.sub(r"\s*\([^)]*\)\s*", " ", text)
+    text = re.sub(r"\s+High\b", "", text, flags=re.IGNORECASE)
+    return model_merge_key(text)
+
+
+def parse_rank_value(value):
+    text = str(value).strip().replace(",", "")
+    if not text:
+        return None
+    try:
+        number = float(text)
+    except ValueError:
+        return None
+    if number != int(number):
+        return number
+    return int(number)
+
+
+def rfc822(value):
+    """Format an ISO timestamp or datetime as RFC 822, or return empty."""
+    from datetime import datetime, timezone, timedelta
+    from email.utils import format_datetime
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        text = (value or "").strip()
+        if not text:
+            return ""
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(text)
+        except ValueError:
+            return ""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone(timedelta(hours=8)))
+    return format_datetime(dt)
+
+
+def lastmod_day(value):
+    """W3C date (YYYY-MM-DD) for sitemap lastmod."""
+    text = (value or "").strip()
+    return text[:10] if len(text) >= 10 else ""
+
+
+def submit_indexnow(urls, opener=None):
+    """Notify IndexNow. Returns (ok, detail). Never raises. Does not log the key."""
+    host = "rank.seqandchem.com"
+    clean = []
+    seen = set()
+    for url in urls or []:
+        text = str(url).strip()
+        if not text:
+            continue
+        if text.startswith("/"):
+            text = SITE + text
+        if not text.startswith("https://" + host):
+            continue
+        if text in seen:
+            continue
+        seen.add(text)
+        clean.append(text)
+    if not clean:
+        return False, "no-urls"
+    payload = json.dumps({
+        "host": host,
+        "key": INDEXNOW_KEY,
+        "keyLocation": f"{SITE}/{INDEXNOW_KEY}.txt",
+        "urlList": clean,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        INDEXNOW_ENDPOINT,
+        data=payload,
+        method="POST",
+        headers={"Content-Type": "application/json; charset=utf-8"},
+    )
+    fetch = opener or urllib.request.urlopen
+    try:
+        with fetch(req, timeout=15) as resp:
+            status = getattr(resp, "status", 200)
+            return 200 <= int(status) < 300, f"http-{status}:{len(clean)}"
+    except urllib.error.HTTPError as exc:
+        return False, f"http-{exc.code}"
+    except Exception as exc:
+        return False, type(exc).__name__
