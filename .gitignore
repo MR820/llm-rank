@@ -1,0 +1,30 @@
+# bytecode
+__pycache__/
+*.py[cod]
+*.pyo
+
+# local backups and leftover copies, not source of truth
+backup-*/
+*.bak
+*.bak-*
+*.orig
+
+# secrets, certs, env
+*.pem
+*.key
+*.crt
+*.p12
+.env
+.env.*
+!.env.example
+
+# data (lives in /var/lib/llm-rank, never in this tree)
+boards.json
+ads.json
+inquiries.jsonl
+inquiries.jsonl.*
+history/
+posts/
+acme-www/
+*.lock
+*.jsonl
