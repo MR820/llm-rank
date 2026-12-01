@@ -377,11 +377,10 @@ def home(data):
         + "".join(blocks)
     )
     return page(
-        "大模型排名",
+        "大模型排名与开源模型排名",
         body,
         description="大模型排名与开源模型排名。每天汇总 Arena、Artificial Analysis、LiveBench、Epoch、Hugging Face、司南等公开榜的名次。",
         path="/",
-        document_title="大模型排名与开源模型排名",
         ld={
             "@context": "https://schema.org",
             "@type": "WebSite",
@@ -532,12 +531,24 @@ def board_page(data, group, key, snap=""):
     b = next((x for x in data.get("boards") or [] if x["page"] == group and x["key"] == key), None)
     label = PAGES.get(group, "")
     if not b:
-        return page("没有这一页", "<p>没有这个榜单。</p>", group), 404
+        return page(
+            "没有这一页",
+            "<p>没有这个榜单。</p>",
+            current=group,
+            path=f"/{group}/{key}",
+            robots="noindex",
+        ), 404
     viewing = None
     if snap:
         viewing = load_snapshot(group, key, snap)
         if viewing is None:
-            return page("没有这份快照", "<p>这个时间的排名快照不存在。</p>", group), 404
+            return page(
+                "没有这份快照",
+                "<p>这个时间的排名快照不存在。</p>",
+                current=group,
+                path=f"/{group}/{key}",
+                robots="noindex",
+            ), 404
     shown = viewing or b
     rows = shown.get("rows") or []
     cols = shown.get("columns") or b.get("columns") or []
@@ -799,7 +810,12 @@ def models_page(data):
 def model_page(data, slug):
     rec, aliased = resolve_model(data, slug)
     if not rec:
-        return page("没有这个模型", "<p>当前榜单里没有这个名字。</p>", robots="noindex"), 404
+        return page(
+            "没有这个模型",
+            "<p>当前榜单里没有这个名字。</p>",
+            path=f"/model/{slug}",
+            robots="noindex",
+        ), 404
     if aliased:
         return rec, 301
     name = rec["name"]
@@ -1045,15 +1061,27 @@ def blog_list():
 def blog_post(slug):
     post = load_post(slug)
     if not post:
-        return page("没有这篇专栏", "<p>这篇专栏不存在。</p>", current="blog", robots="noindex"), 404
+        return page(
+            "没有这篇专栏",
+            "<p>这篇专栏不存在。</p>",
+            current="blog",
+            path=f"/blog/{slug}",
+            robots="noindex",
+        ), 404
     paragraphs = "".join(f"<p>{part}</p>" for part in post.get("paragraphs") or [])
     body = f'<p class="muted">{escape(post.get("published") or "")}</p>{paragraphs}<p class="muted"><a href="/blog">全部专栏</a></p>'
     published = post.get("published") or ""
+    title = post.get("title") or "专栏"
+    summary = (post.get("summary") or "").strip()
+    if summary and not summary.startswith(title):
+        description = f"{title}。{summary}"
+    else:
+        description = summary or title
     ld = {
         "@context": "https://schema.org",
         "@type": "BlogPosting",
-        "headline": post.get("title") or "专栏",
-        "description": post.get("summary") or "",
+        "headline": title,
+        "description": description,
         "inLanguage": "zh-CN",
         "url": SITE + f"/blog/{slug}",
         "mainEntityOfPage": SITE + f"/blog/{slug}",
@@ -1065,10 +1093,10 @@ def blog_post(slug):
         "isPartOf": {"@type": "Blog", "name": "专栏", "url": SITE + "/blog"},
     }
     return page(
-        post.get("title") or "专栏",
+        title,
         body,
         current="blog",
-        description=post.get("summary") or "",
+        description=description,
         path=f"/blog/{slug}",
         crumbs=[("/", "首页"), ("/blog", "专栏"), (f"/blog/{slug}", post.get("title") or slug)],
         ld=ld,
@@ -1250,6 +1278,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         headers = list(SECURITY_HEADERS)
         headers.append(("Cache-Control", cache_for(path.rstrip("/") or "/", status, ctype)))
+        clean = path.rstrip("/") or "/"
+        if clean in ("/healthz", "/readyz") or VERIFY_NAME_RE.fullmatch(path.lstrip("/")):
+            headers.append(("X-Robots-Tag", "noindex"))
         for key, value in extra_headers:
             headers = [(k, v) for k, v in headers if k.lower() != key.lower()]
             headers.append((key, value))
@@ -1264,11 +1295,17 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _build(self):
-        raw_path = urllib.parse.urlparse(self.path).path
+        parsed = urllib.parse.urlparse(self.path)
+        raw_path = parsed.path
         acme = acme_challenge(raw_path)
         if acme is not None:
             status, ctype, body = acme
             return status, ctype, body, (("Cache-Control", "no-store"),)
+        if raw_path != "/" and raw_path.endswith("/"):
+            loc = raw_path.rstrip("/")
+            if parsed.query:
+                loc += "?" + parsed.query
+            return 301, "text/plain; charset=utf-8", b"moved\n", (("Location", loc),)
         path = raw_path.rstrip("/") or "/"
         if path == "/healthz":
             body = b"ok\n"
@@ -1330,7 +1367,7 @@ class Handler(BaseHTTPRequestHandler):
                 snap = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("snap", [""])[0]
                 html, status = board_page(data, parts[0], parts[1], snap)
             else:
-                html = page("没有这一页", "<p>没有这个地址。</p>", robots="noindex")
+                html = page("没有这一页", "<p>没有这个地址。</p>", path=path, robots="noindex")
                 status = 404
         return status, "text/html; charset=utf-8", html.encode("utf-8"), ()
 
