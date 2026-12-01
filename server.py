@@ -26,6 +26,8 @@ ADS = DATA.parent / "ads.json"
 ACME_ROOT = Path("/var/lib/llm-rank/acme-www")
 CERT = Path("/etc/letsencrypt/live/rank.seqandchem.com/fullchain.pem")
 KEY = Path("/etc/letsencrypt/live/rank.seqandchem.com/privkey.pem")
+# Per-hostname Authenticated Origin Pulls CA (host-only; not in git).
+AOP_CA = Path("/etc/llm-rank/aop/ca.crt")
 ACME_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 HOST = "0.0.0.0"
 PORT = 80
@@ -1353,5 +1355,10 @@ if __name__ == "__main__":
     if CERT.exists() and KEY.exists():
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(CERT, KEY)
+        if AOP_CA.is_file():
+            # Require a client cert signed by the rank-only Origin Pull CA.
+            # Port 80 is unchanged so HTTP-01 renewal still works.
+            ctx.load_verify_locations(cafile=str(AOP_CA))
+            ctx.verify_mode = ssl.CERT_REQUIRED
         threading.Thread(target=serve, args=(443, ctx), daemon=True).start()
     serve(PORT)
