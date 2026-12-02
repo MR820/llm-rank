@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | 主探测 | Cloudflare Worker `llm-rank-uptime`（`cloudflare-uptime-worker/`） | cron `*/5 * * * *` | 飞书应用机器人，状态变化时发送，故障持续则 6 小时提醒一次 |
 | 主探测 | 本机 `uptime-check.sh` | cron `*/5 * * * *` | 同一套飞书应用凭证，状态变化时发送，故障持续则 1 小时提醒一次 |
-| 辅助探测 | `.github/workflows/uptime.yml` | 大约每天 12 次，刻意避开第 0 分钟 | 仓库 Secret `FEISHU_WEBHOOK` 与 `FEISHU_WEBHOOK_SECRET` |
+| 辅助探测 | `.github/workflows/uptime.yml` | 大约每天 12 次，刻意避开第 0 分钟 | 有 Webhook 时用自定义机器人；否则用飞书应用凭证；都没有则只留下 Actions 失败记录 |
 
 GitHub 会延迟或丢掉计划事件，尤其在整点，并且不会补跑错过的那一次。工作流因此不请求 15 分钟或 5 分钟的节奏，只在 `17 */3 * * *` 和 `47 1,7,13,19 * * *` 这两个表达式上等待大约每天 12 次。这是尽力而为的辅助探针，不能当作分钟级可用性承诺。主探测仍是 Worker 和本机 cron。
 
@@ -23,18 +23,15 @@ HTTP 403 算失败。不要为了让探针通过而关闭 Bot Fight Mode 或 Bro
 
 时刻没有时区、正文是「尚未同步」，或时间落到未来一小时之后，都算失败。
 
-## GitHub Actions 的两个 Secret
+## GitHub Actions 的飞书通知
 
-在仓库 Settings → Secrets and variables → Actions 里新增，不要写进仓库、README 或工作流日志：
+失败通知只读仓库 Actions secrets，不把值写进仓库、README 或工作流日志。顺序是：
 
-| Secret | 内容 |
-| --- | --- |
-| `FEISHU_WEBHOOK` | 飞书自定义机器人的 Webhook 地址 |
-| `FEISHU_WEBHOOK_SECRET` | 该机器人的签名校验密钥 |
+1. `FEISHU_WEBHOOK` 有值时，走飞书自定义机器人。`FEISHU_WEBHOOK_SECRET` 有值时附上签名：密钥是 `timestamp + 换行 + secret`，对空消息做 HMAC-SHA256，再做 Base64。只配置了地址、没配置签名密钥时，脚本会发送不带签名的消息；机器人若要求签名，飞书会拒绝，这一步随之失败。
+2. Webhook 为空，且 `FEISHU_APP_ID`、`FEISHU_APP_SECRET`、`FEISHU_OPEN_ID` 三个都有值时，走与本机 cron 相同的飞书应用接口：先换 `tenant_access_token`，再按 `open_id` 发文本消息。
+3. 上面都没有，或三个应用凭证不齐，通知步骤说明未配置并成功退出。失败仍然留在 Actions 运行记录里。
 
-签名方式与 SeqChem 相同：密钥是 `timestamp + 换行 + secret`，对空消息做 HMAC-SHA256，再做 Base64。两个 Secret 都空着时，通知步骤会说明未配置 Webhook，并保持成功退出，失败仍然留在 Actions 运行记录里。只配置了地址、没配置签名密钥时，脚本会发送不带签名的消息；机器人若要求签名，飞书会拒绝，这一步随之失败。
-
-这两个 Secret 只给辅助探针用。不要把飞书应用的 `FEISHU_APP_ID`、`FEISHU_APP_SECRET`、`FEISHU_OPEN_ID` 放进 GitHub Actions。
+三个应用 Secret 与 SeqChem 本机 cron、Cloudflare Worker 使用同一套飞书应用。值只放在 GitHub 的 Actions secrets 里。Webhook 两个 Secret 可以以后再加；加上之后会优先于应用凭证。
 
 工作流使用 `contents: read`，不能用来部署。
 

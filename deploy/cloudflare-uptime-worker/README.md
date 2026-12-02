@@ -1,6 +1,6 @@
 # llm-rank 外部可用性 Worker
 
-这是主探测之一。Cron Worker 每 5 分钟从生产主机以外检查公开站点，并在状态变化时发飞书消息。另一条主探测是本机 `../uptime-check.sh`（cron `*/5`）。GitHub Actions（`.github/workflows/uptime.yml`）只是尽力而为的辅助探针，不能当作分钟级可用性承诺。
+这是主探测之一。Cron Worker 每 5 分钟从生产主机以外检查公开站点，并在状态变化时发飞书消息。另一条主探测是本机 `../uptime-check.sh`（cron `*/5`）。GitHub Actions（`.github/workflows/uptime.yml`）只是尽力而为的辅助探针，不能当作分钟级可用性承诺。Actions 失败时，若仓库里没有自定义机器人 Webhook，就用同一套飞书应用凭证给 `FEISHU_OPEN_ID` 发消息。
 
 每次运行检查：
 

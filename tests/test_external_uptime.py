@@ -104,8 +104,14 @@ state = {}
 
 def run_cli(args, env=None):
     merged = os.environ.copy()
-    merged.pop("FEISHU_WEBHOOK", None)
-    merged.pop("FEISHU_WEBHOOK_SECRET", None)
+    for key in (
+        "FEISHU_WEBHOOK",
+        "FEISHU_WEBHOOK_SECRET",
+        "FEISHU_APP_ID",
+        "FEISHU_APP_SECRET",
+        "FEISHU_OPEN_ID",
+    ):
+        merged.pop(key, None)
     if env:
         merged.update(env)
     return subprocess.run(
@@ -145,10 +151,13 @@ def check_args(base, **overrides):
 def test_script_has_no_production_or_feishu_defaults():
     text = SCRIPT.read_text(encoding="utf-8")
     assert "seqandchem.com" not in text
-    assert "open.feishu.cn" not in text
     assert "hooks.feishu" not in text
-    assert "FEISHU_APP_SECRET" not in text
-    assert "FEISHU_APP_ID" not in text
+    assert "tenant_access_token/internal" in text
+    assert "receive_id_type=open_id" in text
+    assert "FEISHU_APP_ID" in text
+    assert "FEISHU_APP_SECRET" in text
+    assert "FEISHU_OPEN_ID" in text
+    assert not re.search(r'FEISHU_APP_SECRET\s*=\s*["\'][^"\']+', text)
     assert "Mozilla/" not in text
     assert "Chrome/" not in text
     assert UPTIME.MONITOR_USER_AGENT.startswith("llm-rank-Uptime/")
@@ -182,6 +191,9 @@ def test_workflow_is_best_effort_secondary():
     assert "not a minute-level SLA" in text
     assert "FEISHU_WEBHOOK" in text
     assert "FEISHU_WEBHOOK_SECRET" in text
+    assert "secrets.FEISHU_APP_ID" in text
+    assert "secrets.FEISHU_APP_SECRET" in text
+    assert "secrets.FEISHU_OPEN_ID" in text
     assert 'cron: "17 */3 * * *"' in text
     assert 'cron: "47 1,7,13,19 * * *"' in text
     assert 'cron: "0 ' not in text
@@ -349,6 +361,173 @@ def test_feishu_sign_and_local_notify():
     assert "test-secret" not in accepted.stdout + accepted.stderr
     assert rejected.returncode == 1
     assert "code=19001" in rejected.stderr
+
+
+def test_app_notify_when_webhook_unset_and_webhook_wins():
+    posts = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length)
+            posts.append({
+                "path": self.path,
+                "body": json.loads(raw.decode()),
+                "auth": self.headers.get("Authorization", ""),
+                "ua": self.headers.get("User-Agent", ""),
+            })
+            if self.path == "/token":
+                body = b'{"code":0,"tenant_access_token":"tenant-token"}'
+            elif self.path == "/token-bad":
+                body = b'{"code":99991663,"msg":"invalid"}'
+            elif self.path == "/token-empty":
+                body = b'{"code":0}'
+            elif self.path == "/message-bad":
+                body = b'{"code":19001}'
+            else:
+                body = b'{"code":0,"msg":"success"}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt, *args):
+            return
+
+    app_env = {
+        "FEISHU_APP_ID": "app-id",
+        "FEISHU_APP_SECRET": "app-secret",
+        "FEISHU_OPEN_ID": "ou_test",
+    }
+    server = ProbeServer(Handler)
+    try:
+        base = server.base
+        sent = run_cli(
+            [
+                "notify",
+                "--text",
+                "hello",
+                "--token-url",
+                base + "/token",
+                "--message-url",
+                base + "/message",
+                "--timeout",
+                "2",
+            ],
+            env=app_env,
+        )
+        sent_posts = list(posts)
+        posts.clear()
+        preferred = run_cli(
+            [
+                "notify",
+                "--text",
+                "hello",
+                "--webhook",
+                base + "/hook",
+                "--token-url",
+                base + "/token",
+                "--message-url",
+                base + "/message",
+                "--timeout",
+                "2",
+            ],
+            env={**app_env, "FEISHU_WEBHOOK_SECRET": "test-secret"},
+        )
+        preferred_posts = list(posts)
+        posts.clear()
+        bad_token = run_cli(
+            [
+                "notify",
+                "--text",
+                "hello",
+                "--token-url",
+                base + "/token-bad",
+                "--message-url",
+                base + "/message",
+                "--timeout",
+                "2",
+            ],
+            env=app_env,
+        )
+        bad_token_posts = list(posts)
+        posts.clear()
+        empty_token = run_cli(
+            [
+                "notify",
+                "--text",
+                "hello",
+                "--token-url",
+                base + "/token-empty",
+                "--message-url",
+                base + "/message",
+                "--timeout",
+                "2",
+            ],
+            env=app_env,
+        )
+        bad_message = run_cli(
+            [
+                "notify",
+                "--text",
+                "hello",
+                "--token-url",
+                base + "/token",
+                "--message-url",
+                base + "/message-bad",
+                "--timeout",
+                "2",
+            ],
+            env=app_env,
+        )
+        partial = run_cli(
+            [
+                "notify",
+                "--text",
+                "hello",
+                "--token-url",
+                "http://127.0.0.1:1/token",
+                "--message-url",
+                "http://127.0.0.1:1/message",
+                "--timeout",
+                "1",
+            ],
+            env={"FEISHU_APP_ID": "app-id"},
+        )
+    finally:
+        server.close()
+
+    assert sent.returncode == 0, sent.stderr
+    assert [item["path"] for item in sent_posts] == ["/token", "/message"]
+    assert sent_posts[0]["body"] == {"app_id": "app-id", "app_secret": "app-secret"}
+    assert sent_posts[1]["auth"] == "Bearer tenant-token"
+    assert sent_posts[1]["body"]["receive_id"] == "ou_test"
+    assert sent_posts[1]["body"]["msg_type"] == "text"
+    assert json.loads(sent_posts[1]["body"]["content"]) == {"text": "hello"}
+    for item in sent_posts:
+        assert item["ua"] == UPTIME.MONITOR_USER_AGENT
+    hidden = sent.stdout + sent.stderr
+    assert "app-secret" not in hidden
+    assert "tenant-token" not in hidden
+    assert "ou_test" not in hidden
+
+    assert preferred.returncode == 0, preferred.stderr
+    assert [item["path"] for item in preferred_posts] == ["/hook"]
+    assert preferred_posts[0]["body"]["content"]["text"] == "hello"
+    assert "app-secret" not in preferred.stdout + preferred.stderr
+
+    assert bad_token.returncode == 1
+    assert [item["path"] for item in bad_token_posts] == ["/token-bad"]
+    assert "code=99991663" in bad_token.stderr
+    assert "app-secret" not in bad_token.stdout + bad_token.stderr
+    assert empty_token.returncode == 1
+    assert "tenant_access_token missing" in empty_token.stderr
+    assert bad_message.returncode == 1
+    assert "code=19001" in bad_message.stderr
+    assert partial.returncode == 0
+    assert "FEISHU_WEBHOOK is not configured" in partial.stdout
+    assert "incomplete" in partial.stdout
+    assert "app-id" not in partial.stdout + partial.stderr
 
 
 def test_repo_has_no_secret_material():

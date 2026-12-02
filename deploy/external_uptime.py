@@ -2,9 +2,11 @@
 """Best-effort external uptime probe for GitHub Actions.
 
 The Cloudflare Worker ``llm-rank-uptime`` and the on-host cron are the primary
-checks. This script is only the secondary probe. It has no default URLs and
-no default webhook, so tests and local runs cannot reach production or Feishu
-unless every target is passed explicitly.
+checks. This script is only the secondary probe. Check targets have no default
+URLs. Notify has no default webhook: a set ``FEISHU_WEBHOOK`` uses the custom
+bot, otherwise the three Feishu app credentials send the same text through the
+app IM API, and if those are absent the process exits 0. Tests pass their own
+API URLs and never call Feishu.
 
 Each ``--page`` must return HTTP 200. Each ``--health`` URL must return HTTP
 200 with a body of ``ok`` (the live ``/healthz`` and ``/readyz`` responses).
@@ -34,6 +36,11 @@ from datetime import datetime, timedelta, timezone
 # Python-urllib token, which Cloudflare Browser Integrity Check blocks.
 # It is not a browser User-Agent.
 MONITOR_USER_AGENT = "llm-rank-Uptime/1.0 (GitHub Actions secondary uptime probe)"
+
+# Feishu app IM endpoints used when the custom-bot webhook is unset.
+# These are API hosts, not credentials. Tests pass their own URLs.
+FEISHU_TOKEN_URL = "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal"
+FEISHU_MESSAGE_URL = "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id"
 
 # Operators already treat board data older than 36 hours as not ready.
 # Exactly 36 hours is still fresh; anything older is stale.
@@ -207,31 +214,126 @@ def build_feishu_payload(text: str, secret: str, timestamp: str | None = None) -
     return payload
 
 
-def notify(webhook: str, secret: str, text: str, timeout: float) -> int:
-    if not webhook:
-        print("FEISHU_WEBHOOK is not configured; relying on GitHub Actions failure notifications.")
-        return 0
-    payload = build_feishu_payload(text, secret)
-    body = json.dumps(payload).encode()
-    request = urllib.request.Request(
-        webhook,
-        data=body,
-        headers=_probe_headers("application/json", {"Content-Type": "application/json"}),
-        method="POST",
-    )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        raw = response.read().decode("utf-8", "replace")
-        status = response.status
+def _json_object(body: bytes) -> dict | None:
     try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError:
-        parsed = None
-    if isinstance(parsed, dict):
-        for key in ("StatusCode", "code"):
-            if key in parsed and parsed[key] not in (0, "0"):
-                print(f"feishu notify rejected {key}={parsed[key]}", file=sys.stderr)
-                return 1
+        parsed = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _rejected_code(parsed: dict | None):
+    if not isinstance(parsed, dict):
+        return None
+    for key in ("StatusCode", "code"):
+        if key in parsed and parsed[key] not in (0, "0"):
+            return key, parsed[key]
+    return None
+
+
+def notify_webhook(webhook: str, secret: str, text: str, timeout: float) -> int:
+    payload = build_feishu_payload(text, secret)
+    status, body = _request(
+        webhook,
+        json.dumps(payload).encode(),
+        _probe_headers("application/json", {"Content-Type": "application/json"}),
+        timeout,
+    )
+    parsed = _json_object(body)
+    rejected = _rejected_code(parsed)
+    if status != 200 or rejected:
+        if rejected:
+            print(f"feishu notify rejected {rejected[0]}={rejected[1]}", file=sys.stderr)
+        else:
+            print(f"feishu notify HTTP {status}", file=sys.stderr)
+        return 1
     print(f"feishu notify HTTP {status}")
+    return 0
+
+
+def notify_app(
+    app_id: str,
+    app_secret: str,
+    open_id: str,
+    text: str,
+    timeout: float,
+    token_url: str = FEISHU_TOKEN_URL,
+    message_url: str = FEISHU_MESSAGE_URL,
+) -> int:
+    """Send via the Feishu app IM API, the same two calls as the on-host cron."""
+    status, body = _request(
+        token_url,
+        json.dumps({"app_id": app_id, "app_secret": app_secret}).encode(),
+        _probe_headers("application/json", {"Content-Type": "application/json"}),
+        timeout,
+    )
+    parsed = _json_object(body)
+    token = parsed.get("tenant_access_token") if parsed else None
+    rejected = _rejected_code(parsed)
+    if status != 200 or rejected or not isinstance(token, str) or not token:
+        if rejected:
+            print(f"feishu tenant_access_token rejected {rejected[0]}={rejected[1]}", file=sys.stderr)
+        elif status != 200:
+            print(f"feishu tenant_access_token HTTP {status}", file=sys.stderr)
+        else:
+            print("feishu tenant_access_token missing", file=sys.stderr)
+        return 1
+    message = {
+        "receive_id": open_id,
+        "msg_type": "text",
+        "content": json.dumps({"text": text}, ensure_ascii=False),
+    }
+    status, body = _request(
+        message_url,
+        json.dumps(message, ensure_ascii=False).encode(),
+        _probe_headers(
+            "application/json",
+            {
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {token}",
+            },
+        ),
+        timeout,
+    )
+    parsed = _json_object(body)
+    rejected = _rejected_code(parsed)
+    if status != 200 or rejected or parsed is None:
+        if rejected:
+            print(f"feishu notify rejected {rejected[0]}={rejected[1]}", file=sys.stderr)
+        else:
+            print(f"feishu notify HTTP {status}", file=sys.stderr)
+        return 1
+    print(f"feishu app notify HTTP {status}")
+    return 0
+
+
+def notify(
+    webhook: str,
+    secret: str,
+    text: str,
+    timeout: float,
+    app_id: str = "",
+    app_secret: str = "",
+    open_id: str = "",
+    token_url: str = FEISHU_TOKEN_URL,
+    message_url: str = FEISHU_MESSAGE_URL,
+) -> int:
+    """Webhook first, then the Feishu app, then Actions' own failure record.
+
+    A configured ``FEISHU_WEBHOOK`` always wins. The app path runs only when
+    that webhook is empty and ``FEISHU_APP_ID``, ``FEISHU_APP_SECRET``, and
+    ``FEISHU_OPEN_ID`` are all set. Anything else exits 0.
+    """
+    if (webhook or "").strip():
+        return notify_webhook(webhook.strip(), secret, text, timeout)
+    app_id = (app_id or "").strip()
+    app_secret = (app_secret or "").strip()
+    open_id = (open_id or "").strip()
+    if app_id and app_secret and open_id:
+        return notify_app(app_id, app_secret, open_id, text, timeout, token_url, message_url)
+    print("FEISHU_WEBHOOK is not configured; relying on GitHub Actions failure notifications.")
+    if any((app_id, app_secret, open_id)):
+        print("Feishu app credentials are incomplete.")
     return 0
 
 
@@ -247,9 +349,11 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("--max-age-hours", type=float, default=STALE_AFTER.total_seconds() / 3600)
     check.add_argument("--timeout", type=float, default=20)
 
-    alert = sub.add_parser("notify", help="POST a failure text to a Feishu custom-bot webhook")
+    alert = sub.add_parser("notify", help="Send a failure text to Feishu")
     alert.add_argument("--text", required=True)
     alert.add_argument("--webhook", default=os.environ.get("FEISHU_WEBHOOK", ""))
+    alert.add_argument("--token-url", default=FEISHU_TOKEN_URL)
+    alert.add_argument("--message-url", default=FEISHU_MESSAGE_URL)
     alert.add_argument("--timeout", type=float, default=20)
     return parser
 
@@ -275,7 +379,17 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
     secret = os.environ.get("FEISHU_WEBHOOK_SECRET", "")
-    return notify(args.webhook, secret, args.text, args.timeout)
+    return notify(
+        args.webhook,
+        secret,
+        args.text,
+        args.timeout,
+        app_id=os.environ.get("FEISHU_APP_ID", ""),
+        app_secret=os.environ.get("FEISHU_APP_SECRET", ""),
+        open_id=os.environ.get("FEISHU_OPEN_ID", ""),
+        token_url=args.token_url,
+        message_url=args.message_url,
+    )
 
 
 if __name__ == "__main__":
