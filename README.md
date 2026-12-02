@@ -42,3 +42,7 @@ python3 server.py
 ```
 
 没有排行数据时，网站仍可启动，但榜单页会显示数据尚未就绪。请先运行 `sync.py` 再查看页面。
+
+## 外部可用性
+
+公开站点的监控在 `deploy/`，不参与页面渲染。主探测是 Cloudflare Worker `llm-rank-uptime` 和本机 `deploy/uptime-check.sh`，都是每 5 分钟一次。GitHub Actions（`.github/workflows/uptime.yml`）大约每天跑 12 次，是尽力而为的辅助探针。检查包含公开页面、`/healthz`、`/readyz`，以及首页最近同步和榜单记录时间是否仍在 36 小时以内。操作步骤、飞书 Secret 和部署方式见 `deploy/README.md`。

@@ -1,0 +1,94 @@
+# 外部可用性监控
+
+公开站点的监控沿用 SeqChem 的三层，不改站点页面，也不给运行中的网站加依赖。探针只读公开页面。
+
+| 层 | 位置 | 节奏 | 告警 |
+| --- | --- | --- | --- |
+| 主探测 | Cloudflare Worker `llm-rank-uptime`（`cloudflare-uptime-worker/`） | cron `*/5 * * * *` | 飞书应用机器人，状态变化时发送，故障持续则 6 小时提醒一次 |
+| 主探测 | 本机 `uptime-check.sh` | cron `*/5 * * * *` | 同一套飞书应用凭证，状态变化时发送，故障持续则 1 小时提醒一次 |
+| 辅助探测 | `.github/workflows/uptime.yml` | 大约每天 12 次，刻意避开第 0 分钟 | 仓库 Secret `FEISHU_WEBHOOK` 与 `FEISHU_WEBHOOK_SECRET` |
+
+GitHub 会延迟或丢掉计划事件，尤其在整点，并且不会补跑错过的那一次。工作流因此不请求 15 分钟或 5 分钟的节奏，只在 `17 */3 * * *` 和 `47 1,7,13,19 * * *` 这两个表达式上等待大约每天 12 次。这是尽力而为的辅助探针，不能当作分钟级可用性承诺。主探测仍是 Worker 和本机 cron。
+
+HTTP 403 算失败。不要为了让探针通过而关闭 Bot Fight Mode 或 Browser Integrity Check。探针使用专用 User-Agent，而不是 Python urllib 的默认标识。
+
+## 每次检查什么
+
+- 公开页面返回 HTTP 200：`/`、`/rank`、`/open`、`/blog`、`/models`
+- `/healthz` 与 `/readyz` 返回 HTTP 200，且正文去掉空白后是 `ok`
+- 首页「最近同步」时间，以及 `/rank/arena`、`/open/arena` 的「记录时间」，带时区且距离检查时刻不超过 36 小时
+- 本机 cron 额外要求 systemd 单元处于 `active`
+
+36 小时与站点 `/readyz` 使用同一条线：刚好 36 小时仍算新鲜，更老则失败。站点大约每天 12:00（Asia/Shanghai）同步一次。只看 HTTP 200 不够，页面可以在同步停住之后继续正常渲染。
+
+时刻没有时区、正文是「尚未同步」，或时间落到未来一小时之后，都算失败。
+
+## GitHub Actions 的两个 Secret
+
+在仓库 Settings → Secrets and variables → Actions 里新增，不要写进仓库、README 或工作流日志：
+
+| Secret | 内容 |
+| --- | --- |
+| `FEISHU_WEBHOOK` | 飞书自定义机器人的 Webhook 地址 |
+| `FEISHU_WEBHOOK_SECRET` | 该机器人的签名校验密钥 |
+
+签名方式与 SeqChem 相同：密钥是 `timestamp + 换行 + secret`，对空消息做 HMAC-SHA256，再做 Base64。两个 Secret 都空着时，通知步骤会说明未配置 Webhook，并保持成功退出，失败仍然留在 Actions 运行记录里。只配置了地址、没配置签名密钥时，脚本会发送不带签名的消息；机器人若要求签名，飞书会拒绝，这一步随之失败。
+
+这两个 Secret 只给辅助探针用。不要把飞书应用的 `FEISHU_APP_ID`、`FEISHU_APP_SECRET`、`FEISHU_OPEN_ID` 放进 GitHub Actions。
+
+工作流使用 `contents: read`，不能用来部署。
+
+## 本机 cron
+
+由人在 llm-rank 的生产机器上操作。下面的命令是操作说明，不会由仓库里的自动化登录这台机器。
+
+1. 确认站点单元名称。仓库里没有单元名。默认按 `llm-rank` 检查；名称不同就在 cron 里改 `LLM_RANK_UNIT`。前面还有独立的 Web 单元时，再设置 `LLM_RANK_WEB_UNIT`。单元不是 `active` 会告警。
+2. 安装脚本（探针脚本必须和检查脚本放在同一目录）：
+
+   ```bash
+   install -d -m 755 /opt/llm-rank-monitor
+   install -m 755 deploy/uptime-check.sh deploy/external_uptime.py /opt/llm-rank-monitor/
+   ```
+
+3. 写 `/opt/llm-rank-monitor/feishu.env`，模式 `600`，内容只放在这台机器上：
+
+   ```
+   FEISHU_APP_ID=...
+   FEISHU_APP_SECRET=...
+   FEISHU_OPEN_ID=...
+   ```
+
+4. 先发一条测试消息，再挂 cron。地址要写全，脚本没有默认生产地址：
+
+   ```bash
+   /opt/llm-rank-monitor/uptime-check.sh --test
+   ```
+
+   ```
+   */5 * * * * /opt/llm-rank-monitor/uptime-check.sh https://rank.seqandchem.com
+   ```
+
+   单元名不同时：
+
+   ```
+   */5 * * * * LLM_RANK_UNIT=实际单元名 /opt/llm-rank-monitor/uptime-check.sh https://rank.seqandchem.com
+   ```
+
+状态文件是 `/var/lib/llm-rank-uptime.state`，锁是 `/var/lock/llm-rank-uptime.lock`。同一时刻已有检查在跑时，后一次直接退出。公开检查失败会隔 2 秒再试一次。`DRY_RUN=1` 时只打印将要发送的文本。
+
+## Cloudflare Worker
+
+由人在自己的机器上部署。部署脚本只上传账号级 Worker、KV 和 cron，不创建 DNS 记录，不改 zone 设置，也不动 `seqandchem.com`。
+
+详细步骤、令牌权限和校验方式见 `cloudflare-uptime-worker/README.md`。
+
+Worker 名称是 `llm-rank-uptime`，KV 标题是 `llm_rank_uptime`，计划是 `*/5 * * * *`。它只有 `scheduled` 处理函数，没有公开的 HTTP 入口。密钥是上面的三个飞书应用变量，通过 `deploy.sh` 写成 Worker secret，不进 git。
+
+`load-feishu-secrets.sh` 会从 llm-rank 主机读取 `/opt/llm-rank-monitor/feishu.env`。使用前设置 `LLM_RANK_HOST` 和 `LLM_RANK_SSH_KEY`。这是 llm-rank 那台机器，不是 SeqChem 主站。
+
+## 不要一起改的东西
+
+- 不要关闭 Bot Fight Mode 或 Browser Integrity Check。403 就是失败。
+- 不要修改 `seqandchem.com` 的 DNS、证书或 HSTS。
+- 不要打开整个 zone 的 Authenticated Origin Pulls。
+- 不要把 Webhook、签名密钥、飞书应用凭证或 Cloudflare 令牌提交到仓库。Worker 目录的 `.gitignore` 会忽略 `secret-*`、`temp-token` 和 `feishu.env`。
