@@ -1,0 +1,578 @@
+#!/usr/bin/env python3
+"""Original page copy. Table facts come only from the rows passed in."""
+
+from html import escape
+
+from common import parse_rank_value, score_index
+
+# How to read each board. No scores, ranks, or history — those are filled from rows.
+BOARD_GUIDE = {
+    ("rank", "arena"): (
+        "人类匿名投票打出的 Elo，只在这一张表里比大小。相邻几分常常落在投票起伏里，"
+        "票数少的行更不要当成稳定领先。开源模型排名里的同名页用的是同一套分数，"
+        "但会去掉闭源行，并保留总榜原名次。"
+    ),
+    ("rank", "artificial-analysis"): (
+        "按智力指数从高到低。输出速度和价格是旁边的参考列，不能和指数加在一起，"
+        "也不能换成 Arena 的 Elo 或 Epoch 的 ECI。开源模型排名里另有一页，刻度相同，"
+        "名单只留来源标成开放权重的模型。"
+    ),
+    ("rank", "huggingface"): (
+        "开源模型自动评测的平均分。上方说明写了收录条件；子项分用来看平均分从哪来，"
+        "不能拿单项代替平均分。"
+    ),
+    ("rank", "livebench"): (
+        "综合分是当次题目按来源权重加总的结果。长程智能体、推理、编程等分项可以和综合分方向不一致。"
+        "题目会换，更早的综合分不要和这张表当成同一场考试。表上的升降比的是本站上一份快照，不是更早的月份。"
+    ),
+    ("rank", "epoch"): (
+        "数学和科学推理的能力指数，点估计旁边有区间下限和区间上限。两行区间重叠时，"
+        "名次先后只说明点估计谁高，不是已经拉开差距。可获得性是来源当时的标注。"
+        "这列数字不能换算成 Elo 或智力指数。"
+    ),
+    ("open", "artificial-analysis"): (
+        "从同一份智力指数里只留开放权重，并按指数重排。这里的第 1 名是开放权重里指数最高的，"
+        "不一定是模型排名里那一页的第 1 名。速度和价格仍是旁列，不决定顺序。"
+    ),
+    ("open", "arena"): (
+        "去掉许可里带 Proprietary 的模型，Elo 仍是总榜那一列。名次列保留总榜原号，"
+        "相邻两行之间可以有空号，空号是被去掉的闭源模型，不是这一页漏排。"
+    ),
+    ("open", "open-weights"): (
+        "来源本身只聚合开源模型的智力、速度和价格，本站没有为它配一张闭源总榜。"
+        "某个模型不在表里，只说明这份名单没写它。排序看智力指数，速度和混合价格不决定名次。"
+    ),
+    ("open", "benchlm"): (
+        "名次列是来源总榜上的原号，不是本页从 1 重新编号。空号是被去掉的非开放权重模型。"
+        "综合分旁边的编程、智能体、推理是分项，价格不参与名次。这个序号和其他开源榜的第几名不是同一套。"
+    ),
+    ("open", "onyx"): (
+        "排序用的是已公布基准的平均值（「已公布基准均值」列），不是字母等级。"
+        "单项和均值回答的不是同一个问题，最低显卡也不参与排序。这是一张开源基准表，和盲测 Elo 无关。"
+    ),
+    ("open", "opencompass"): (
+        "学术评测的开源子集，平均分只在留下来的开源行里重排。这里的第 1 名是该子集里平均分最高的，"
+        "不是含对照模型的总榜第一。对照用的闭源或 API 行不会出现。参数量不参与排序。"
+    ),
+    ("open", "huggingface"): (
+        "放在开源栏目，是为了和只收开放权重的榜并列。它和模型排名里的 Hugging Face 页是同一份自动评测，不是另一套分数。"
+    ),
+}
+
+BOARD_DESC = {
+    ("rank", "arena"): "Arena 人类盲测的 Elo 排名。相邻分差先看票数，开源页用同一套分数但保留总榜原名次。",
+    ("rank", "artificial-analysis"): "Artificial Analysis 按智力指数排序。速度和价格只作旁列，开源页只留开放权重。",
+    ("rank", "huggingface"): "Hugging Face 开源模型自动评测的平均分。子项分不代替平均分，开源栏目是同一张表。",
+    ("rank", "livebench"): "LiveBench 综合分来自会更换的题目。分项可以和综合分方向不同，升降相对本站上一份快照。",
+    ("rank", "epoch"): "Epoch 数学和科学能力指数，点估计带区间。区间重叠时，名次差不是稳定差距。",
+    ("open", "artificial-analysis"): "Artificial Analysis 的开放权重要智力指数。第 1 名不一定是总榜第 1 名，速度和价格不参与排序。",
+    ("open", "arena"): "Arena 去掉闭源行后的 Elo。名次列保留总榜原号，空号是被去掉的闭源模型。",
+    ("open", "open-weights"): "The Open Weights 的开源智力指数、速度和价格。不在表里只说明这份名单未收录。",
+    ("open", "onyx"): "Onyx 用已公布基准的平均值排序，不用字母等级。显卡信息不参与名次。",
+    ("open", "benchlm"): "BenchLM 开放权重行，名次是总榜原号。编程、智能体、推理是分项，价格不参与名次。",
+    ("open", "opencompass"): "司南开源子集按平均分重排。第 1 名不是含对照模型的总榜第一，参数量不参与排序。",
+    ("open", "huggingface"): "Hugging Face 自动评测在开源栏目的同一张表，不是另一套分数。",
+}
+
+RANK_MEASURE = {
+    "arena": "Arena 用人类匿名投票的 Elo",
+    "artificial-analysis": "Artificial Analysis 按智力指数排序，速度和价格不决定名次",
+    "huggingface": "Hugging Face 是开源模型自动评测的平均分",
+    "livebench": "LiveBench 的综合分来自会更换的题目",
+    "epoch": "Epoch 是带区间的数学和科学能力指数",
+}
+
+OPEN_RULE = {
+    "arena": "Arena 开源页保留总榜原名次，空号是去掉的闭源模型",
+    "benchlm": "BenchLM 保留总榜原名次，空号是去掉的非开放权重模型",
+    "opencompass": "司南按开源子集的平均分重排，不沿用含对照行的原名次",
+    "artificial-analysis": "Artificial Analysis 只留开放权重，并按智力指数重排",
+    "huggingface": "Hugging Face 与模型排名栏目是同一张自动评测表",
+    "open-weights": "The Open Weights 来源本身只列开源模型",
+    "onyx": "Onyx 用已公布基准的平均值排序，不用字母等级",
+}
+
+
+def home_description(boards):
+    if not boards:
+        return "对照多份公开榜的大模型排名与开源模型排名。数据尚未同步；每天 12:00（上海）拉取，失败不填猜测名次。"
+    return "对照多份公开榜的大模型排名与开源模型排名，不另算综合名次。每天 12:00（上海）同步，名次变化才记历史快照。"
+
+
+def section_description(group, boards):
+    items = [b for b in boards or [] if b.get("page") == group]
+    count = len(items)
+    if group == "rank":
+        return f"模型排名按来源分开，当前 {count} 张，闭源与开放权重都在。各榜分数不能换算。每天中午同步，名次变化才留快照。"
+    if group == "open":
+        return f"开源模型排名当前 {count} 张，只留开放权重。有的页保留总榜原名次，有的页在子集里重排。每天中午同步。"
+    return "公开榜名次。每天 12:00（上海）同步，名次变化才记历史快照。"
+
+
+def board_description(group, key, title):
+    text = BOARD_DESC.get((group, key))
+    if text:
+        return text
+    name = (title or key or "这一页").strip()
+    return f"{name}：该来源的公开名次。名次或排序用的分数有变化才记快照，不与其他榜换算。"
+
+
+def models_description(count):
+    if count <= 0:
+        return "按模型查看各公开榜上的名次。现在还没有模型行，本站不另算综合分。"
+    return f"按模型查看各公开榜上的当前名次，现有 {count} 页。不同榜的名次不能平均，不另算综合分。"
+
+
+def model_description(name, hits):
+    titles = []
+    for hit in hits or []:
+        title = str(hit.get("title") or "").strip()
+        if title and title not in titles:
+            titles.append(title)
+    if not titles:
+        return f"{name} 的排名。当前没有可并排的名次，本站不另算综合分。"
+    if len(titles) > 3:
+        return f"{name} 在 {len(titles)} 张公开榜上的名次并排。各榜分数不能换算，不另算综合分。"
+    shown = "」、「".join(titles)
+    text = f"{name}在「{shown}」上的名次并排。各榜分数不能换算，不另算综合分。"
+    if len(text) > 160:
+        return f"{name} 在 {len(titles)} 张公开榜上的名次并排。各榜分数不能换算，不另算综合分。"
+    return text
+
+
+def blog_index_description():
+    return "每周一中午按当天已同步的名次写一篇，对照多张榜谁在前面。文章不随后续每日同步改写。"
+
+
+def _sections(sections):
+    parts = ['<div class="prose">']
+    for heading, paragraphs in sections:
+        paras = [p for p in paragraphs if p]
+        if not paras and not heading:
+            continue
+        if heading:
+            parts.append(f"<h2>{escape(heading)}</h2>")
+        for para in paras:
+            parts.append(f"<p>{para}</p>")
+    parts.append("</div>")
+    return "".join(parts)
+
+
+def _sync_counts(boards):
+    counts = {"updated": 0, "same": 0, "failed": 0}
+    for board in boards or []:
+        counts[_sync_state(board)] += 1
+    return counts
+
+
+def _sync_state(board):
+    if board.get("kept_previous") or board.get("error"):
+        return "failed"
+    if board.get("changed") is False:
+        return "same"
+    return "updated"
+
+
+def home_prose(boards, synced_at=""):
+    boards = list(boards or [])
+    rank = [b for b in boards if b.get("page") == "rank"]
+    opened = [b for b in boards if b.get("page") == "open"]
+    if not boards:
+        return _sections([
+            ("和单张来源榜的差别", [
+                "这里把多份公开榜放在一起对照：模型排名和开源模型排名分开，同一模型在不同榜上的名次不合并成综合分。",
+            ]),
+            ("同步与历史", [
+                "同步定在每天 12:00（上海）。某一张榜的名次或排序用的分数变了，才写入新的历史快照；"
+                "来源没变就沿用上一份，拉取失败也不填猜测名次。数据还没到这台机器时，下面不会列出榜单。",
+            ]),
+        ])
+    counts = _sync_counts(boards)
+    bits = []
+    if counts["updated"]:
+        bits.append(f"{counts['updated']} 张榜相对上一份有更新")
+    if counts["same"]:
+        bits.append(f"{counts['same']} 张来源未变、没有新快照")
+    if counts["failed"]:
+        bits.append(f"{counts['failed']} 张拉取失败，页面仍是上一份有效名次")
+    status = ("这次同步里，" + "，".join(bits) + "。") if bits else ""
+    synced = str(synced_at or "").strip()
+    when = f"最近一次写入的时间是 {escape(synced)}。" if synced else ""
+    return _sections([
+        ("和单张来源榜的差别", [
+            f"这里同时放着「模型排名」{len(rank)} 张、「开源模型排名」{len(opened)} 张，"
+            "用来对照不同来源，而不是代替其中任何一张来源榜。同一模型在盲测、综合指数和学术表上的位置经常不同；"
+            "模型页只把各榜已经列出的名次并排，不另算综合名次。",
+        ]),
+        ("同步与历史", [
+            "同步时间是每天 12:00（上海）。一张榜只有在名次或排序用的分数相对上一份发生变化时，"
+            "才写入新的历史快照；来源没变就沿用上一份，拉取失败也不填猜测名次。"
+            "卡片上的「已同步」「来源未变，沿用上一份」「本次拉取失败，仍是上一份」分别对应这三种结果。",
+            (when + status).strip(),
+        ]),
+    ])
+
+
+def _titles(boards):
+    out = []
+    for board in boards:
+        title = str(board.get("title") or board.get("key") or "").strip()
+        if title:
+            out.append(title)
+    return out
+
+
+def section_prose(group, boards):
+    boards = list(boards or [])
+    items = [b for b in boards if b.get("page") == group]
+    names = "、".join(escape(title) for title in _titles(items))
+    if group == "rank":
+        measures = [escape(RANK_MEASURE[b["key"]]) + "。" for b in items if b.get("key") in RANK_MEASURE]
+        if measures:
+            measure_lead = "这些表测的不是一件事，分数只在同一张表里比大小。"
+        else:
+            measure_lead = "每张表的分数只在自己表里比，不能跨榜换算。"
+        shared = _shared_note(items, boards, other_page="open")
+        listing = f"当前有：{names}。" if names else "这一栏还没有榜。"
+        return _sections([
+            ("这一栏收什么", [
+                "模型排名是各来源的总榜或综合榜，闭源和开放权重都在，顺序跟随来源。" + listing,
+                measure_lead,
+                *measures,
+                shared,
+            ]),
+            ("名次不要跨榜换算", [
+                "分数刻度不同，不能把这一栏的第 1 名换成开源模型排名里的第 1 名。"
+                "点模型名，看的是它在本站其他榜上已经写出的位置，不是把这些名次再合成一个。",
+            ]),
+            ("更新节奏", [
+                "每天 12:00（上海）拉一次。名次或排序用的分数变了，回溯里才会多一个时间点；"
+                "卡片写「来源未变」就是没有新快照。拉取失败的榜继续显示上一份有效行。",
+            ]),
+        ])
+    if group == "open":
+        rules = [escape(OPEN_RULE[b["key"]]) + "。" for b in items if b.get("key") in OPEN_RULE]
+        unknown = [
+            escape(str(b.get("title") or b.get("key")))
+            for b in items
+            if b.get("key") not in OPEN_RULE and (b.get("title") or b.get("key"))
+        ]
+        rules.extend(name + "的名次规则见该页说明。" for name in unknown)
+        rule_text = "各页处理名次的方式不一样。" if rules else "进每一页先看它怎么处理名次。"
+        rank_n = sum(1 for b in boards if b.get("page") == "rank")
+        cross = ""
+        if rank_n:
+            cross = (
+                f"模型排名栏目另有 {rank_n} 张。两边都出现的名字，要先分清那张榜是保留原名次、"
+                "在子集里重排，还是和模型排名同一张表，再决定能不能比较。"
+            )
+        listing = f"当前有：{names}。" if names else "这一栏还没有榜。"
+        return _sections([
+            ("这一栏收什么", [
+                "只讨论开放权重。" + listing,
+                rule_text,
+                *rules,
+            ]),
+            ("和模型排名怎么一起看", [
+                cross or "模型排名栏目目前没有页。开源页自己的名次规则写在上面，不要和别的站的第 1 名直接比。",
+            ]),
+            ("更新节奏", [
+                "也是每天 12:00（上海）同步。没变的榜不复制一份相同名次，拉取失败的榜继续显示上一份有效行。",
+            ]),
+        ])
+    return _sections([
+        ("这一栏收什么", ["按来源分开。点进一张榜看名次，点模型名看它在各榜的位置。"]),
+    ])
+
+
+def _shared_note(items, boards, other_page):
+    other = [b for b in boards if b.get("page") == other_page]
+    same, arena_pages, aa_pages, rest = [], [], [], []
+    for board in items:
+        key = board.get("key")
+        if not any(item.get("key") == key for item in other):
+            continue
+        title = "「" + escape(str(board.get("title") or key or "")) + "」"
+        if key == "huggingface":
+            same.append(title)
+        elif key == "arena":
+            arena_pages.append(title)
+        elif key == "artificial-analysis":
+            aa_pages.append(title)
+        elif title:
+            rest.append(title)
+    bits = []
+    if arena_pages:
+        bits.append("、".join(arena_pages) + "的开源页去掉闭源行，名次列仍是总榜原号")
+    if aa_pages:
+        bits.append("、".join(aa_pages) + "的开源页只留开放权重，并按智力指数重排")
+    if same:
+        bits.append("、".join(same) + "在开源栏目是同一张表，不是另一套分数")
+    if rest:
+        bits.append("、".join(rest) + "在开源栏目另有一页，以那一页的说明为准")
+    if not bits:
+        return ""
+    return "其中" + "；".join(bits) + "。"
+
+
+def _guide(group, key, title):
+    text = BOARD_GUIDE.get((group, key))
+    if text:
+        return text
+    name = (title or key or "这一页").strip()
+    return f"{name}只列出该来源当次公开的名次和主分，不和其他榜换算。"
+
+
+def _first_row_sentence(group, key, columns, rows, viewing, failed):
+    cols = list(columns or [])
+    body = list(rows or [])
+    if viewing:
+        prefix = "这份快照的第一行"
+    elif failed:
+        prefix = "上一份有效数据的第一行"
+    else:
+        prefix = "当前表的第一行"
+    if not body:
+        if viewing:
+            return "这份快照里没有名次行。页面不另补猜测名次。"
+        if failed:
+            return "本次拉取没有拿到名次，页面不另补猜测名次。"
+        return "这次没有可显示的名次行。页面不另补猜测名次。"
+    model_at = next((i for i, col in enumerate(cols) if col == "模型"), None)
+    rank_at = next((i for i, col in enumerate(cols) if col in ("排名", "总榜名次")), None)
+    score_at = score_index(cols)
+    row = body[0]
+    name = str(row[model_at]).strip() if model_at is not None and model_at < len(row) else ""
+    rank = str(row[rank_at]).strip() if rank_at is not None and rank_at < len(row) else ""
+    score_name = cols[score_at] if score_at is not None else ""
+    score = str(row[score_at]).strip() if score_at is not None and score_at < len(row) else ""
+    if name:
+        sentence = f"{prefix}是 {name}"
+        extras = []
+        if rank:
+            extras.append(f"名次 {rank}")
+        if score and score_name:
+            extras.append(f"{score_name} {score}")
+        if extras:
+            sentence += "，" + "，".join(extras)
+        sentence += f"。共 {len(body)} 行。"
+    else:
+        sentence = f"{prefix}没有可读的模型名。共 {len(body)} 行。"
+    parsed = parse_rank_value(rank) if rank else None
+    if parsed is not None and parsed != 1 and (group, key) in {("open", "arena"), ("open", "benchlm")}:
+        sentence += "这一行的名次不是 1，名次列沿用来源编号，不是本页从 1 重新数。"
+    if failed and not viewing:
+        sentence += "本次拉取没有写成新快照。"
+        return sentence
+    if score_name:
+        what = f"名次或「{score_name}」"
+    else:
+        what = "名次"
+    if viewing:
+        sentence += f"它能被单独留下，是因为当时{what}相对更早一份有变化。"
+    else:
+        sentence += f"只有{what}相对上一份有变化，才会多一份历史快照。"
+    return sentence
+
+
+def _sibling_paragraph(group, key, boards):
+    other = "open" if group == "rank" else "rank"
+    match = next((b for b in boards or [] if b.get("page") == other and b.get("key") == key), None)
+    if not match:
+        return ""
+    href = "/" + escape(str(other)) + "/" + escape(str(key))
+    title = escape(str(match.get("title") or key))
+    if key == "huggingface":
+        where = "开源模型排名" if other == "open" else "模型排名"
+        return f"同一张表的另一入口在<a href=\"{href}\">{where}</a>。"
+    if key == "arena":
+        if group == "rank":
+            extra = "Elo 是同一列；那一页去掉闭源行，并保留总榜原名次。"
+        else:
+            extra = "Elo 是同一列；这一页去掉了闭源行，那一页是含闭源模型的总榜。"
+        return f"同一来源在本站还有<a href=\"{href}\">{title}</a>。{extra}"
+    if key == "artificial-analysis":
+        if group == "rank":
+            extra = "智力指数刻度相同；那一页只留开放权重，并按指数重排。"
+        else:
+            extra = "智力指数刻度相同；这一页只留开放权重，那一页包含闭源模型。"
+        return f"同一来源在本站还有<a href=\"{href}\">{title}</a>。{extra}"
+    return (
+        f"同一来源在本站还有<a href=\"{href}\">{title}</a>。"
+        "两页是否同一套名次，以那一页开头的说明为准。"
+    )
+
+
+def board_prose(group, key, title, columns, rows, viewing=False, failed=False, boards=None):
+    guide = escape(_guide(group, key, title))
+    sibling = _sibling_paragraph(group, key, boards)
+    lead = escape(_first_row_sentence(group, key, columns, rows, viewing, failed))
+    if not rows:
+        second = "这份快照没有名次行" if viewing else "这次没有名次行"
+    elif viewing:
+        second = "这份快照的第一行"
+    elif failed:
+        second = "表上仍是上一份"
+    else:
+        second = "这张表现在的第一行"
+    return _sections([
+        ("这一页在测什么", [guide, sibling]),
+        (second, [lead]),
+    ])
+
+
+def models_prose(count):
+    if count <= 0:
+        return _sections([
+            ("这一页是什么", [
+                "按模型把各榜里出现过的名字收成目录。点进去是本站页面，名次来自那些榜的当前表，不另做加权总分。",
+                "现在还没有模型行。同步完成、榜单里有「模型」列之后，这里才会列出名字。",
+            ]),
+        ])
+    return _sections([
+        ("这一页是什么", [
+            f"按模型把各榜里出现过的名字收成目录，当前 {count} 页。点进去是本站页面，"
+            "名次来自那些榜已经列出的数字，不另做加权总分。",
+        ]),
+        ("为什么会有好几个名次", [
+            "每张榜的排序字段不同，开源页还可能删行或重排。卡片上的「共 N 个榜」只表示出现了几次，这些名次不能平均。"
+            "写法只差空格、连字符或大小写的，会并到同一页。",
+            "每天 12:00（上海）同步。某张榜当天没变或拉取失败时，模型页仍显示那一页沿用的上一份。",
+        ]),
+    ])
+
+
+def _hit_bits(hit):
+    title = escape(str(hit.get("title") or "未命名榜"))
+    rank = str(hit.get("rank") if hit.get("rank") is not None else "").strip()
+    score = str(hit.get("score") if hit.get("score") is not None else "").strip()
+    score_label = str(hit.get("score_label") or "").strip()
+    bit = title
+    if rank:
+        bit += f" 第 {escape(rank)} 名"
+    else:
+        bit += "有一行，但没有名次数字"
+    if score and score_label:
+        bit += f"（{escape(score_label)} {escape(score)}）"
+    elif score:
+        bit += f"（主分 {escape(score)}）"
+    return bit
+
+
+def _hit_state(hit):
+    if hit.get("kept_previous") or hit.get("error"):
+        return "failed"
+    if hit.get("changed") is False:
+        return "same"
+    return "updated"
+
+
+def _cross_board_note(hits):
+    open_keys = {hit.get("key") for hit in hits if hit.get("page") == "open"}
+    rank_keys = {hit.get("key") for hit in hits if hit.get("page") == "rank"}
+    bits = []
+    if "arena" in open_keys:
+        bits.append("Arena 的开源名次是总榜原号，空号是去掉的闭源模型")
+    if "benchlm" in open_keys:
+        bits.append("BenchLM 的名次是总榜原号")
+    if "artificial-analysis" in open_keys:
+        bits.append("Artificial Analysis 的开源名次是开放权重里按智力指数重排的")
+    if "opencompass" in open_keys:
+        bits.append("司南名次是开源子集里按平均分重排的")
+    if "huggingface" in open_keys and "huggingface" in rank_keys:
+        bits.append("Hugging Face 在两个栏目是同一张表")
+    if not bits:
+        return "开源榜和模型排名用的不是同一套名次，先看各榜页怎么编号。"
+    return "对照时注意：" + "；".join(bits) + "。"
+
+
+def model_prose(name, hits, aliases=None):
+    hits = list(hits or [])
+    safe = escape(name)
+    if not hits:
+        return _sections([
+            ("各榜上的位置", [f"{safe} 当前没有可显示的榜单行。不另算综合分。"]),
+        ])
+    grouped = {}
+    order = []
+    for hit in hits:
+        label = str(hit.get("label") or "榜单")
+        if label not in grouped:
+            order.append(label)
+            grouped[label] = []
+        grouped[label].append(hit)
+    sentences = []
+    for label in order:
+        parts = [_hit_bits(hit) for hit in grouped[label]]
+        sentences.append(f"在{escape(label)}里，" + "；".join(parts) + "。")
+    reading = []
+    ranks = []
+    for hit in hits:
+        value = parse_rank_value(hit.get("rank"))
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        if value != int(value):
+            continue
+        ranks.append(int(value))
+    if len(set(ranks)) >= 2:
+        reading.append(
+            f"这些名次从第 {min(ranks)} 到第 {max(ranks)}，跨度来自不同的榜，不是同一张表里的升降。"
+        )
+    labels = {str(hit.get("label") or "") for hit in hits}
+    if "模型排名" in labels and "开源模型排名" in labels:
+        note = _cross_board_note(hits)
+        if note:
+            reading.append(note)
+    elif len(hits) == 1:
+        reading.append("目前只在这一张榜上出现。其他榜没有这个名字，只说明那些名单未收录，不是本站把它删掉。")
+    elif len(labels) == 1:
+        reading.append("同一栏目里名次不同，是因为各榜的排序字段不一样，不是数据互相矛盾。")
+    states = {_hit_state(hit) for hit in hits}
+    if states == {"same"}:
+        reading.append("这些榜最近一次同步都是来源未变，名次仍是上一份快照。")
+    elif "failed" in states and states <= {"failed", "same"}:
+        reading.append("其中有榜本次拉取失败，对应名次仍是该页保留的上一份有效数据。")
+    elif states == {"updated"}:
+        reading.append("这些榜在最近一次同步里名次有更新。")
+    elif "updated" in states and ("same" in states or "failed" in states):
+        reading.append("有的榜这次名次有更新，有的榜没有新快照，各行的时间并不相同。")
+    alias_list = [str(item) for item in (aliases or []) if str(item).strip() and str(item) != name]
+    alias_para = ""
+    if alias_list:
+        alias_para = (
+            "来源里的写法还有：" + "、".join(escape(item) for item in alias_list) + "。"
+            "这些写法并成同一页，名次不取平均。"
+        )
+    intro = f"{safe} 出现在 {len(hits)} 张榜上。各榜分数不能换算，这一页不另算综合分。"
+    sections = [("各榜上的位置", [intro, *sentences, alias_para])]
+    if reading:
+        sections.append(("这些名次怎么一起看", reading))
+    return _sections(sections)
+
+
+def blog_index_prose(count):
+    if count <= 0:
+        return _sections([
+            ("专栏写什么", [
+                "专栏还没有文章。每周一中午同步之后写一篇，只用当时已经落在磁盘上的名次，不补后来的变化，也不编造分数。",
+                "一篇里会并排提到盲测、智力指数和开放权重，用来看同一周里不同榜谁在前面。全表和历史快照仍在各榜页。",
+            ]),
+        ])
+    return _sections([
+        ("专栏写什么", [
+            "每周一中午的同步之后写一篇，只用当时已经落在磁盘上的名次，不补后来的变化，也不编造分数。"
+            "一篇里并排看盲测、智力指数、能力指数和开放权重，不是把某一张来源榜再贴一遍。",
+            f"下面 {count} 篇。摘要里的名字和名次以那一期写入时的数据为准，之后的每日同步不会改这篇文章。"
+            "要查全表和历史快照，进对应榜单页。",
+        ]),
+    ])
+
+
+def blog_post_note(published):
+    text = str(published or "").strip()
+    if not text:
+        return ""
+    return (
+        f'<p class="muted">这一期定稿于 {escape(text)}。'
+        "之后每天中午的同步不会回改这篇文章；当天之后的名次以各榜页为准。</p>"
+    )

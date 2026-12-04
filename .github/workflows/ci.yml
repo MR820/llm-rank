@@ -19,5 +19,6 @@ jobs:
       - name: Probe unit tests
         run: |
           set -euo pipefail
+          python3 tests/test_editorial.py
           python3 tests/test_external_uptime.py
           node --test tests/uptime_worker.test.mjs
