@@ -20,6 +20,21 @@ from common import (
     rfc822,
     score_index,
 )
+from editorial import (
+    blog_index_description,
+    blog_index_prose,
+    blog_post_note,
+    board_description,
+    board_prose,
+    home_description,
+    home_prose,
+    model_description,
+    model_prose,
+    models_description,
+    models_prose,
+    section_description,
+    section_prose,
+)
 
 DATA = Path("/var/lib/llm-rank/boards.json")
 ADS = DATA.parent / "ads.json"
@@ -33,7 +48,7 @@ HOST = "0.0.0.0"
 PORT = 80
 
 SITE = "https://rank.seqandchem.com"
-BLURB = "每天中午汇总 Arena、Artificial Analysis、LiveBench、Epoch、Hugging Face、司南等公开榜。模型总榜和开源榜分开，每一页都写明跟踪的网站。"
+BLURB = "对照多份公开榜的大模型排名与开源模型排名，不另算综合名次。每天 12:00（上海）同步，名次变化才记历史快照。"
 PAGES = {
     "rank": "模型排名",
     "open": "开源模型排名",
@@ -281,6 +296,8 @@ nav a.on {{ background:var(--ink); color:#fff; border-color:var(--ink); }}
 .crumbs {{ margin:0 0 14px; color:var(--muted); font-size:13px; }}
 .crumbs a {{ color:var(--muted); }}
 h2 {{ font-size:20px; margin:28px 0 8px; }}
+.prose {{ max-width:68ch; }}
+.prose h2 {{ font-size:18px; margin-top:22px; }}
 p {{ margin:8px 0; }}
 .muted {{ color:var(--muted); }}
 .source {{ border-left:3px solid var(--accent); padding:8px 12px; background:#fff; }}
@@ -369,17 +386,17 @@ def home(data):
                 f'<span class="muted">{escape(state)}</span></a>'
             )
         blocks.append(f"<h2>{escape(label)}</h2><div class='cards'>{''.join(cards)}</div>")
+    desc = home_description(data.get("boards") or [])
     body = (
-        "<p>这里每天汇总公开榜上的大模型排名和开源模型排名。"
-        "每张榜、每个模型都有单独页面，写明名次和这份榜在测什么。</p>"
-        f"<p class='muted'>最近同步：{synced}</p>"
+        home_prose(data.get("boards") or [], data.get("synced_at") or "")
+        + f"<p class='muted'>最近同步：{synced}</p>"
         + render_slot("home-banner")
         + "".join(blocks)
     )
     return page(
         "大模型排名与开源模型排名",
         body,
-        description="大模型排名与开源模型排名。每天汇总 Arena、Artificial Analysis、LiveBench、Epoch、Hugging Face、司南等公开榜的名次。",
+        description=desc,
         path="/",
         ld={
             "@context": "https://schema.org",
@@ -388,7 +405,7 @@ def home(data):
             "alternateName": ["大模型排名", "开源模型排名"],
             "url": SITE,
             "inLanguage": "zh-CN",
-            "description": "每天汇总公开榜上的大模型排名和开源模型排名。",
+            "description": desc,
         },
     )
 
@@ -409,15 +426,12 @@ def section(data, key):
             f'<strong>{escape(b["title"])}</strong>'
             f'<span class="muted">{escape(detail)}</span></a>'
         )
+    desc = section_description(key, data.get("boards") or [])
     body = (
-        f"<p>{escape(label)}按来源分开。点进一张榜看名次，点模型名看它在各榜的位置。</p>"
+        section_prose(key, data.get("boards") or [])
         + render_slot(f"{key}-banner")
         + f"<div class='cards'>{''.join(cards)}</div>"
     )
-    desc = {
-        "rank": "大模型排名，汇总盲测、综合评测和学术榜上的当前名次。",
-        "open": "开源模型排名，只看开放权重模型在各公开榜上的名次。",
-    }.get(key, label)
     ld = {
         "@context": "https://schema.org",
         "@type": "CollectionPage",
@@ -653,12 +667,23 @@ def board_page(data, group, key, snap=""):
         gap = (
             '<p class="source">名次按平均分在开源模型中重排，不沿用含对照行的原名次。</p>'
         )
+    prose = board_prose(
+        group,
+        key,
+        b.get("title") or "",
+        cols,
+        rows,
+        viewing=bool(viewing),
+        failed=bool((not viewing) and (b.get("kept_previous") or b.get("error"))),
+        boards=data.get("boards") or [],
+    )
     body = f"""
 <p class="muted"><a href="/{escape(group)}">{escape(label)}</a></p>
 <div class="source">
 <div>跟踪网站：{escape(b['source_name'])}</div>
 <div class="muted">{escape(b.get('about') or '')}</div>
 </div>
+{prose}
 {picker}
 {when}
 {gap}
@@ -666,7 +691,7 @@ def board_page(data, group, key, snap=""):
 <p class="muted">记录时间：{escape(shown.get("at") or rows_as_of(shown if viewing else b) or "")} · {len(rows)} 行</p>
 {compared}{note}{err}{table}
 """
-    desc = (b.get("about") or BLURB)[:160]
+    desc = board_description(group, key, b.get("title") or "")
     names = []
     if model_col is not None:
         for row in rows[:10]:
@@ -676,6 +701,7 @@ def board_page(data, group, key, snap=""):
         "@context": "https://schema.org",
         "@type": "ItemList",
         "name": f"{b['title']} 排名",
+        "description": desc,
         "url": SITE + f"/{group}/{key}",
         "itemListOrder": "https://schema.org/ItemListOrderAscending",
         "numberOfItems": len(names),
@@ -735,7 +761,11 @@ def model_index(data):
                 "label": PAGES.get(board.get("page"), ""),
                 "rank": row[0] if row else "",
                 "score": row[score_at] if score_at is not None and score_at < len(row) else "",
+                "score_label": cols[score_at] if score_at is not None else "",
                 "name": name,
+                "changed": board.get("changed"),
+                "kept_previous": bool(board.get("kept_previous")),
+                "error": board.get("error") or "",
             })
     found = {}
     alias_to_slug = {}
@@ -785,14 +815,12 @@ def models_page(data):
             f'<strong>{escape(rec["name"])}</strong>'
             f'<span class="muted">出现在{escape(boards)}，共 {len(rec["hits"])} 个榜</span></a>'
         )
-    body = (
-        "<p>按模型查看它在大模型排名和开源模型排名里的名次。名字点进去是本站页面。</p>"
-        + f"<div class='cards'>{''.join(cards)}</div>"
-    )
+    desc = models_description(len(items))
+    body = models_prose(len(items)) + f"<div class='cards'>{''.join(cards)}</div>"
     return page(
         "按模型查看排名",
         body,
-        description="按模型查看它在大模型排名和开源模型排名里的当前名次。",
+        description=desc,
         path="/models",
         crumbs=[("/", "首页"), ("/models", "按模型查看")],
         ld={
@@ -801,7 +829,7 @@ def models_page(data):
             "name": "按模型查看排名",
             "url": SITE + "/models",
             "inLanguage": "zh-CN",
-            "description": "按模型查看它在大模型排名和开源模型排名里的当前名次。",
+            "description": desc,
             "isPartOf": {"@type": "WebSite", "name": BRAND, "url": SITE},
         },
     )
@@ -831,11 +859,7 @@ def model_page(data, slug):
             f"<td class='num'>{escape(str(hit['score']))}</td>"
             "</tr>"
         )
-    places = "、".join(f"{hit['label']}第 {hit['rank']} 名" for hit in rec["hits"][:4])
     also = [n for n in rec.get("display_names") or [] if n != name]
-    also_html = ""
-    if also:
-        also_html = "<p class=\"muted\">来源里的写法还有：" + "、".join(escape(n) for n in also) + "。</p>"
     related = []
     family = rec.get("family") or model_family_key(name)
     for other in model_index(data).values():
@@ -849,10 +873,10 @@ def model_page(data, slug):
             f"<a href=\"/model/{escape(item['slug'])}\">{escape(item['name'])}</a>"
             for item in sorted(related, key=lambda item: item["name"].lower())
         )
-        related_html = f"<p>相关名称：{links}</p>"
+        related_html = f"<p>相关名称（分数不并进这一页）：{links}</p>"
+    desc = model_description(name, rec["hits"])
     body = f"""
-<p>{escape(name)} 当前{escape(places)}。</p>
-{also_html}
+{model_prose(name, rec["hits"], also)}
 <div class="table-wrap"><table>
 <thead><tr><th>栏目</th><th>榜单</th><th class="num">名次</th><th class="num">该榜主分</th></tr></thead>
 <tbody>{''.join(rows)}</tbody>
@@ -866,7 +890,7 @@ def model_page(data, slug):
         "name": f"{name} 排名",
         "url": SITE + f"/model/{rec['slug']}",
         "inLanguage": "zh-CN",
-        "description": f"{name} 在大模型排名和开源模型排名中的当前名次。",
+        "description": desc,
         "isPartOf": {"@type": "WebSite", "name": BRAND, "url": SITE},
         "mainEntity": {
             "@type": "ItemList",
@@ -885,7 +909,7 @@ def model_page(data, slug):
     return page(
         f"{name} 排名",
         body,
-        description=f"{name} 在大模型排名和开源模型排名中的当前名次。",
+        description=desc,
         path=f"/model/{rec['slug']}",
         crumbs=[("/", "首页"), ("/models", "按模型查看"), (f"/model/{rec['slug']}", name)],
         ld=ld,
@@ -947,7 +971,7 @@ def rss_feed(data):
         f"<link>{SITE}/</link>"
         f'<atom:link href="{SITE}/feed.xml" rel="self" type="application/rss+xml"/>'
         "<language>zh-CN</language>"
-        "<description>每天汇总公开榜上的大模型排名和开源模型排名。</description>"
+        f"<description>{escape(BLURB)}</description>"
         + (f"<lastBuildDate>{escape(built)}</lastBuildDate>" if built else "")
         + "".join(items)
         + "</channel></rss>"
@@ -1028,22 +1052,21 @@ def load_post(slug):
 
 def blog_list():
     posts = load_post_index()
-    if not posts:
-        body = "<p>专栏还没有文章。每周一中午同步之后发一篇，讲当时最靠前的模型。</p>"
-    else:
-        cards = []
-        for item in posts:
-            cards.append(
-                f'<a class="card" href="/blog/{escape(item.get("slug") or "")}">'
-                f'<strong>{escape(item.get("title") or "")}</strong>'
-                f'<span class="muted">{escape(item.get("published") or "")} · {escape(item.get("summary") or "")}</span></a>'
-            )
-        body = "<p>每周一篇，只根据本站当时的名次讲最靠前的模型。</p>" + f"<div class='cards'>{''.join(cards)}</div>"
+    cards = []
+    for item in posts:
+        cards.append(
+            f'<a class="card" href="/blog/{escape(item.get("slug") or "")}">'
+            f'<strong>{escape(item.get("title") or "")}</strong>'
+            f'<span class="muted">{escape(item.get("published") or "")} · {escape(item.get("summary") or "")}</span></a>'
+        )
+    card_html = f"<div class='cards'>{''.join(cards)}</div>" if cards else ""
+    desc = blog_index_description()
+    body = blog_index_prose(len(posts)) + card_html
     return page(
         "专栏",
         body,
         current="blog",
-        description="每周一篇，讲解当前公开榜上最靠前的模型。",
+        description=desc,
         path="/blog",
         crumbs=[("/", "首页"), ("/blog", "专栏")],
         ld={
@@ -1052,7 +1075,7 @@ def blog_list():
             "name": "专栏",
             "url": SITE + "/blog",
             "inLanguage": "zh-CN",
-            "description": "每周一篇，讲解当前公开榜上最靠前的模型。",
+            "description": desc,
             "isPartOf": {"@type": "WebSite", "name": BRAND, "url": SITE},
         },
     )
@@ -1069,8 +1092,12 @@ def blog_post(slug):
             robots="noindex",
         ), 404
     paragraphs = "".join(f"<p>{part}</p>" for part in post.get("paragraphs") or [])
-    body = f'<p class="muted">{escape(post.get("published") or "")}</p>{paragraphs}<p class="muted"><a href="/blog">全部专栏</a></p>'
     published = post.get("published") or ""
+    body = (
+        f'<p class="muted">{escape(published)}</p>{paragraphs}'
+        f'{blog_post_note(published)}'
+        f'<p class="muted"><a href="/blog">全部专栏</a></p>'
+    )
     title = post.get("title") or "专栏"
     summary = (post.get("summary") or "").strip()
     if summary and not summary.startswith(title):
