@@ -3,7 +3,7 @@
 
 from html import escape
 
-from common import parse_rank_value, score_index
+from common import display_time, parse_rank_value, score_index
 
 # How to read each board. No scores, ranks, or history — those are filled from rows.
 BOARD_GUIDE = {
@@ -117,10 +117,34 @@ def board_description(group, key, title):
     return f"{name}：该来源的公开名次。名次或排序用的分数有变化才记快照，不与其他榜换算。"
 
 
-def models_description(count):
+def models_description(count, groups=0):
     if count <= 0:
         return "按模型查看各公开榜上的名次。现在还没有模型行，本站不另算综合分。"
+    if groups:
+        return (
+            f"按模型查看各公开榜上的当前名次，现有 {count} 页，按首字分成 {groups} 组。"
+            "不同榜的名次不能平均，不另算综合分。"
+        )
     return f"按模型查看各公开榜上的当前名次，现有 {count} 页。不同榜的名次不能平均，不另算综合分。"
+
+
+def models_letter_title(bucket):
+    if bucket == "0-9":
+        return "以数字开头的模型"
+    if bucket == "other":
+        return "其他名称"
+    if len(bucket) == 1 and "a" <= bucket <= "z":
+        return f"以 {bucket.upper()} 开头的模型"
+    return f"以「{bucket}」开头的模型"
+
+
+def models_letter_description(bucket, count):
+    title = models_letter_title(bucket)
+    if bucket == "other":
+        who = "名称不以字母、数字或汉字开头的模型"
+    else:
+        who = title
+    return f"{who}有 {count} 个。点进名字看各公开榜上的名次，不另算综合分。"
 
 
 def model_description(name, hits):
@@ -197,7 +221,7 @@ def home_prose(boards, synced_at=""):
         bits.append(f"{counts['failed']} 张拉取失败，页面仍是上一份有效名次")
     status = ("这次同步里，" + "，".join(bits) + "。") if bits else ""
     synced = str(synced_at or "").strip()
-    when = f"最近一次写入的时间是 {escape(synced)}。" if synced else ""
+    when = f"最近一次写入的时间是 {escape(display_time(synced))}。" if synced else ""
     return _sections([
         ("和单张来源榜的差别", [
             f"这里同时放着「模型排名」{len(rank)} 张、「开源模型排名」{len(opened)} 张，"
@@ -421,23 +445,38 @@ def board_prose(group, key, title, columns, rows, viewing=False, failed=False, b
     ])
 
 
-def models_prose(count):
+def models_prose(count, groups=0):
     if count <= 0:
         return _sections([
             ("这一页是什么", [
                 "按模型把各榜里出现过的名字收成目录。点进去是本站页面，名次来自那些榜的当前表，不另做加权总分。",
-                "现在还没有模型行。同步完成、榜单里有「模型」列之后，这里才会列出名字。",
+                "现在还没有模型行。同步完成、榜单里有「模型」列之后，这里才会按首字分组列出名字。",
             ]),
         ])
+    grouped = f"下面按首字母或首字分成 {groups} 组。" if groups else "下面按首字母或首字分组。"
     return _sections([
         ("这一页是什么", [
-            f"按模型把各榜里出现过的名字收成目录，当前 {count} 页。点进去是本站页面，"
-            "名次来自那些榜已经列出的数字，不另做加权总分。",
+            f"按模型把各榜里出现过的名字收成目录，当前 {count} 页。{grouped}"
+            "点进一组再点名字。名字页是本站页面，名次来自那些榜已经列出的数字，不另做加权总分。",
         ]),
         ("为什么会有好几个名次", [
-            "每张榜的排序字段不同，开源页还可能删行或重排。卡片上的「共 N 个榜」只表示出现了几次，这些名次不能平均。"
+            "每张榜的排序字段不同，开源页还可能删行或重排。组里卡片上的「共 N 个榜」只表示出现了几次，这些名次不能平均。"
             "写法只差空格、连字符或大小写的，会并到同一页。",
             "每天 12:00（上海）同步。某张榜当天没变或拉取失败时，模型页仍显示那一页沿用的上一份。",
+        ]),
+    ])
+
+
+def models_letter_prose(bucket, count):
+    title = escape(models_letter_title(bucket))
+    if bucket == "other":
+        lead = f"这一组是名称不以字母、数字或汉字开头的模型，共 {count} 个。"
+    else:
+        lead = f"这一组是{title}，共 {count} 个。"
+    return _sections([
+        ("这一组", [
+            lead + "点进名字看它在各榜上的名次。这些名次不能平均，不另做加权总分。",
+            "写法只差空格、连字符或大小写的，已经并到同一页。回到全部分组，从目录页再选一组即可。",
         ]),
     ])
 
@@ -573,6 +612,6 @@ def blog_post_note(published):
     if not text:
         return ""
     return (
-        f'<p class="muted">这一期定稿于 {escape(text)}。'
+        f'<p class="muted">这一期定稿于 {escape(display_time(text))}。'
         "之后每天中午的同步不会回改这篇文章；当天之后的名次以各榜页为准。</p>"
     )

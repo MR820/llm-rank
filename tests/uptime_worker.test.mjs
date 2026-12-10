@@ -130,6 +130,10 @@ test("stale sync, bad health, and a future timestamp fail", async () => {
   assert.match(future, /in the future/);
   const missing = freshnessError("homepage last-sync", "最近同步：尚未同步", "最近同步：", now, STALE_AFTER_MS);
   assert.match(missing, /timestamp missing/);
+  const wrapped = `<p class='muted'>最近同步：<time datetime="2026-12-03T12:00:00+08:00">2026-12-03 12:00（上海）</time></p>`;
+  assert.equal(freshnessError("homepage last-sync", wrapped, "最近同步：", now, STALE_AFTER_MS), null);
+  const wrappedOld = `<p class="muted">记录时间：<time datetime="2026-12-01T00:00:00+08:00">2026-12-01 00:00（上海）</time> · 1 行</p>`;
+  assert.match(freshnessError("board record time", wrappedOld, "记录时间：", now, STALE_AFTER_MS), /stale/);
 });
 
 test("HTTP 403 is a failed page check", async () => {

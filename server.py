@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """One site, a separate page for each tracked leaderboard."""
 
+import ipaddress
 import json
+import os
 import re
 import ssl
 import urllib.parse
@@ -12,7 +14,11 @@ from pathlib import Path
 
 from common import (
     INDEXNOW_KEY,
+    display_time,
+    indexable_board_path,
     lastmod_day,
+    machine_datetime,
+    model_bucket,
     model_family_key,
     model_merge_key,
     model_slug,
@@ -31,6 +37,9 @@ from editorial import (
     model_description,
     model_prose,
     models_description,
+    models_letter_description,
+    models_letter_prose,
+    models_letter_title,
     models_prose,
     section_description,
     section_prose,
@@ -39,13 +48,86 @@ from editorial import (
 DATA = Path("/var/lib/llm-rank/boards.json")
 ADS = DATA.parent / "ads.json"
 ACME_ROOT = Path("/var/lib/llm-rank/acme-www")
-CERT = Path("/etc/letsencrypt/live/rank.seqandchem.com/fullchain.pem")
-KEY = Path("/etc/letsencrypt/live/rank.seqandchem.com/privkey.pem")
+# Defaults stay the Let's Encrypt paths already used by this process.
+# Operators override them with LLM_RANK_CERT / LLM_RANK_KEY. Do not commit
+# a machine-local origin certificate path here.
+DEFAULT_CERT = "/etc/letsencrypt/live/rank.seqandchem.com/fullchain.pem"
+DEFAULT_KEY = "/etc/letsencrypt/live/rank.seqandchem.com/privkey.pem"
+CERT = Path(DEFAULT_CERT)
+KEY = Path(DEFAULT_KEY)
 # Per-hostname Authenticated Origin Pulls CA (host-only; not in git).
 AOP_CA = Path("/etc/llm-rank/aop/ca.crt")
 ACME_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 HOST = "0.0.0.0"
 PORT = 80
+_LOOPBACK_PORT = 8080
+
+
+def _ip_literal(value):
+    """IP address or localhost. Hostnames return empty so they are not bind targets."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if text.lower() == "localhost":
+        return text
+    try:
+        ipaddress.ip_address(text.strip("[]"))
+    except ValueError:
+        return ""
+    return text
+
+
+def _is_loopback(host):
+    if str(host or "").lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(str(host).strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def listen_settings(env=None):
+    """Bind address, HTTP port, and whether this process should load TLS.
+
+    Unset variables keep the historical defaults: 0.0.0.0:80, TLS on when the
+    certificate files exist.
+
+    LLM_RANK_BIND is the listen address. LLM_RANK_HOST is the SSH hostname used
+    by the uptime deploy helper, and the production unit currently sets it to
+    127.0.0.1. An IP in that variable is accepted as the listen address so a
+    deploy does not fall back to 0.0.0.0. A hostname is ignored. When the
+    address comes from that loopback value and port/TLS are unset, the process
+    stays on 127.0.0.1:8080 with TLS off, matching the host overlay.
+    """
+    src = os.environ if env is None else env
+    explicit = str(src.get("LLM_RANK_BIND", "") or "").strip()
+    legacy_ip = _ip_literal(src.get("LLM_RANK_HOST"))
+    if explicit:
+        host = explicit
+        legacy_loopback = False
+    elif legacy_ip:
+        host = legacy_ip
+        legacy_loopback = _is_loopback(legacy_ip)
+    else:
+        host = "0.0.0.0"
+        legacy_loopback = False
+    raw_port = str(src.get("LLM_RANK_PORT", "") or "").strip()
+    port = _LOOPBACK_PORT if legacy_loopback else 80
+    if raw_port:
+        try:
+            parsed = int(raw_port)
+        except ValueError:
+            parsed = 0
+        if 1 <= parsed <= 65535:
+            port = parsed
+    raw_tls = src.get("LLM_RANK_ENABLE_TLS")
+    if raw_tls is None or str(raw_tls).strip() == "":
+        enable_tls = not legacy_loopback
+    else:
+        enable_tls = str(raw_tls).strip().lower() not in {"0", "false", "no", "off"}
+    cert = Path(str(src.get("LLM_RANK_CERT", "") or "").strip() or DEFAULT_CERT)
+    key = Path(str(src.get("LLM_RANK_KEY", "") or "").strip() or DEFAULT_KEY)
+    return host, port, enable_tls, cert, key
 
 SITE = "https://rank.seqandchem.com"
 BLURB = "对照多份公开榜的大模型排名与开源模型排名，不另算综合名次。每天 12:00（上海）同步，名次变化才记历史快照。"
@@ -227,15 +309,37 @@ def json_ld_scripts(*blocks):
     return "".join(parts)
 
 
-def page(title, body, current="", description="", path="/", document_title="", crumbs=None, robots="", ld=None, og_type="website", published=""):
+def time_html(value):
+    """Visible Shanghai time plus a machine-readable datetime attribute."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    shown = display_time(raw)
+    dt = machine_datetime(raw)
+    if not dt:
+        return escape(shown)
+    return f'<time datetime="{escape(dt)}">{escape(shown)}</time>'
+
+
+def marked_time(label, value, empty=""):
+    raw = str(value or "").strip()
+    if not raw:
+        return label + escape(empty)
+    return label + time_html(raw)
+
+
+def page(title, body, current="", description="", path="/", document_title="", crumbs=None, robots="", ld=None, og_type="website", published="", canonical_path=""):
     nav = []
     for key, label in PAGES.items():
         cls = " on" if current == key else ""
         nav.append(f'<a class="{cls.strip()}" href="/{key}">{escape(label)}</a>')
+    models_cls = "on" if current == "models" else ""
+    nav.append(f'<a class="{models_cls}" href="/models">按模型</a>')
     blog_cls = "on" if current == "blog" else ""
     nav.append(f'<a class="{blog_cls}" href="/blog">专栏</a>')
     desc = description or BLURB
-    canonical = SITE + (path if path.startswith("/") else "/" + path)
+    canon_path = canonical_path or path
+    canonical = SITE + (canon_path if canon_path.startswith("/") else "/" + canon_path)
     full_title = branded_title(document_title or title)
     crumb_html = ""
     if crumbs:
@@ -362,7 +466,7 @@ def board_card_state(board):
     if board.get("kept_previous") or board.get("error"):
         until = rows_as_of(board)
         if until:
-            return f"本次拉取失败，仍是上一份。名次截至 {until} · {rows_txt}"
+            return f"本次拉取失败，仍是上一份。名次截至 {display_time(until)} · {rows_txt}"
         return f"本次拉取失败，仍是上一份 · {rows_txt}"
     if board.get("changed") is False:
         return f"来源未变，沿用上一份 · {rows_txt}"
@@ -371,7 +475,7 @@ def board_card_state(board):
 
 def home(data):
 
-    synced = escape(data.get("synced_at") or "尚未同步")
+    synced = marked_time("最近同步：", data.get("synced_at"), "尚未同步")
     blocks = []
     by = {}
     for b in data.get("boards") or []:
@@ -389,7 +493,7 @@ def home(data):
     desc = home_description(data.get("boards") or [])
     body = (
         home_prose(data.get("boards") or [], data.get("synced_at") or "")
-        + f"<p class='muted'>最近同步：{synced}</p>"
+        + f"<p class='muted'>{synced}</p>"
         + render_slot("home-banner")
         + "".join(blocks)
     )
@@ -601,7 +705,8 @@ def board_page(data, group, key, snap=""):
     )
     compared = ""
     if show_delta and prev_meta:
-        compared = f'<p class="muted">名次升降相对 {escape(prev_meta.get("at") or prev_meta.get("id"))} 的快照，按来源名次计算，不是按表格行号。</p>'
+        prev_when = prev_meta.get("at") or prev_meta.get("id") or ""
+        compared = f'<p class="muted">名次升降相对 {escape(display_time(prev_when) if prev_meta.get("at") else prev_when)} 的快照，按来源名次计算，不是按表格行号。</p>'
     err = f"<div class='err'>这次同步没有拿到榜单：{escape(b.get('error') or '')}</div>" if b.get("error") else ""
     raw_note = shown.get("note") or b.get("note") or ""
     if group == "open" and key == "opencompass":
@@ -625,12 +730,14 @@ def board_page(data, group, key, snap=""):
         status = item.get("status") or ("changed" if item.get("changed") else "same")
         mark = {"first": "首次记录", "changed": "排名有更新", "same": "没有更新，沿用上一份"}.get(status, "快照")
         selected = " selected" if sid == snap else ""
+        label_at = item.get("at") or ""
+        shown_at = display_time(label_at) if label_at else sid
         options.append(
-            f'<option value="{escape(sid)}"{selected}>{escape(item.get("at") or sid)} · {mark}</option>'
+            f'<option value="{escape(sid)}"{selected}>{escape(shown_at)} · {mark}</option>'
         )
     picker = (
         f'<form class="snap-form" method="get" action="/{escape(group)}/{escape(key)}">'
-        f'<label>回溯 <select name="snap" onchange="this.form.submit()">{"".join(options)}</select></label>'
+        f'<label>回溯 <select name="snap">{"".join(options)}</select></label>'
         f'<button type="submit">查看</button>'
         f'</form>'
     )
@@ -641,10 +748,12 @@ def board_page(data, group, key, snap=""):
             "changed": "这份快照是排名更新后的新名次。上一份仍可在列表里回溯。",
             "same": "当时来源没有更新，这份快照保存的是上一份排名。",
         }.get(status, "这是当时保存的排名。")
-        when = f'<p class="source">正在查看 {escape(viewing.get("at") or snap)}。{escape(state)} <a href="/{escape(group)}/{escape(key)}">回到当前排名</a></p>'
+        seen_at = viewing.get("at") or ""
+        seen = time_html(seen_at) if seen_at else escape(snap)
+        when = f'<p class="source">正在查看 {seen}。{escape(state)} <a href="/{escape(group)}/{escape(key)}">回到当前排名</a></p>'
     elif b.get("kept_previous") or (b.get("error") and (shown.get("rows") or b.get("rows"))):
         until = rows_as_of(b)
-        until_txt = escape(until) if until else "上一份有效数据"
+        until_txt = escape(display_time(until)) if until else "上一份有效数据"
         when = (
             f'<p class="source">名次截至 {until_txt}，本次同步失败，仍是上一份有效排名，没有新快照。</p>'
         )
@@ -688,7 +797,7 @@ def board_page(data, group, key, snap=""):
 {when}
 {gap}
 {render_slot("board-banner")}
-<p class="muted">记录时间：{escape(shown.get("at") or rows_as_of(shown if viewing else b) or "")} · {len(rows)} 行</p>
+<p class="muted">{marked_time("记录时间：", shown.get("at") or rows_as_of(shown if viewing else b) or "")} · {len(rows)} 行</p>
 {compared}{note}{err}{table}
 """
     desc = board_description(group, key, b.get("title") or "")
@@ -697,12 +806,13 @@ def board_page(data, group, key, snap=""):
         for row in rows[:10]:
             if model_col < len(row) and str(row[model_col]).strip():
                 names.append(str(row[model_col]).strip())
+    canon = indexable_board_path(b, data.get("boards") or [])
     ld = {
         "@context": "https://schema.org",
         "@type": "ItemList",
         "name": f"{b['title']} 排名",
         "description": desc,
-        "url": SITE + f"/{group}/{key}",
+        "url": SITE + canon,
         "itemListOrder": "https://schema.org/ItemListOrderAscending",
         "numberOfItems": len(names),
         "itemListElement": [
@@ -720,6 +830,7 @@ def board_page(data, group, key, snap=""):
         crumbs=[("/", "首页"), (f"/{group}", label), (f"/{group}/{key}", b["title"])],
         robots="noindex,follow" if snap else "",
         ld=ld,
+        canonical_path=canon,
     ), 200
 
 
@@ -804,22 +915,70 @@ def resolve_model(data, slug):
     return None, False
 
 
+def bucket_sort_key(bucket):
+    if bucket == "0-9":
+        return (0, "")
+    if len(bucket) == 1 and "a" <= bucket <= "z":
+        return (1, bucket)
+    if bucket == "other":
+        return (3, "")
+    return (2, bucket)
+
+
+def valid_model_bucket(token):
+    if token in ("0-9", "other"):
+        return True
+    if len(token) == 1 and "a" <= token <= "z":
+        return True
+    if len(token) == 1 and "\u4e00" <= token <= "\u9fff":
+        return True
+    return False
+
+
+def grouped_models(data):
+    buckets = {}
+    for rec in model_index(data).values():
+        buckets.setdefault(model_bucket(rec["name"]), []).append(rec)
+    ordered = []
+    for bucket in sorted(buckets, key=bucket_sort_key):
+        items = sorted(buckets[bucket], key=lambda rec: rec["name"].lower())
+        ordered.append((bucket, items))
+    return ordered
+
+
+def model_card(rec):
+    slug = rec.get("slug") or model_slug(rec["name"])
+    boards = "、".join(hit["label"] for hit in rec["hits"][:3])
+    return (
+        f'<a class="card" href="/model/{escape(slug)}">'
+        f'<strong>{escape(rec["name"])}</strong>'
+        f'<span class="muted">出现在{escape(boards)}，共 {len(rec["hits"])} 个榜</span></a>'
+    )
+
+
+def bucket_href(bucket):
+    return "/models/" + urllib.parse.quote(bucket)
+
+
 def models_page(data):
-    items = sorted(model_index(data).values(), key=lambda rec: rec["name"].lower())
+    groups = grouped_models(data)
+    count = sum(len(items) for _bucket, items in groups)
     cards = []
-    for rec in items:
-        slug = rec.get("slug") or model_slug(rec["name"])
-        boards = "、".join(hit["label"] for hit in rec["hits"][:3])
+    for bucket, items in groups:
+        examples = "、".join(rec["name"] for rec in items[:3])
+        more = " 等" if len(items) > 3 else ""
         cards.append(
-            f'<a class="card" href="/model/{escape(slug)}">'
-            f'<strong>{escape(rec["name"])}</strong>'
-            f'<span class="muted">出现在{escape(boards)}，共 {len(rec["hits"])} 个榜</span></a>'
+            f'<a class="card" href="{escape(bucket_href(bucket))}">'
+            f'<strong>{escape(models_letter_title(bucket))}</strong>'
+            f'<span class="muted">{len(items)} 个，例如 {escape(examples)}{more}</span></a>'
         )
-    desc = models_description(len(items))
-    body = models_prose(len(items)) + f"<div class='cards'>{''.join(cards)}</div>"
+    listing = f"<nav class='cards' aria-label=\"按首字\">{''.join(cards)}</nav>" if cards else ""
+    desc = models_description(count, len(groups))
+    body = models_prose(count, len(groups)) + listing
     return page(
         "按模型查看排名",
         body,
+        current="models",
         description=desc,
         path="/models",
         crumbs=[("/", "首页"), ("/models", "按模型查看")],
@@ -831,8 +990,79 @@ def models_page(data):
             "inLanguage": "zh-CN",
             "description": desc,
             "isPartOf": {"@type": "WebSite", "name": BRAND, "url": SITE},
+            "mainEntity": {
+                "@type": "ItemList",
+                "numberOfItems": len(groups),
+                "itemListElement": [
+                    {
+                        "@type": "ListItem",
+                        "position": i,
+                        "name": models_letter_title(bucket),
+                        "url": SITE + bucket_href(bucket),
+                    }
+                    for i, (bucket, _items) in enumerate(groups, 1)
+                ],
+            },
         },
     )
+
+
+def models_bucket_page(data, token):
+    if not valid_model_bucket(token):
+        return page(
+            "没有这一组",
+            "<p>没有这个分组。</p>",
+            current="models",
+            path="/models",
+            robots="noindex",
+        ), 404
+    items = dict(grouped_models(data)).get(token) or []
+    title = models_letter_title(token)
+    href = bucket_href(token)
+    if not items:
+        return page(
+            title,
+            "<p>这一组还没有模型。</p><p class='muted'><a href='/models'>全部分组</a></p>",
+            current="models",
+            path=href,
+            robots="noindex",
+        ), 404
+    desc = models_letter_description(token, len(items))
+    body = (
+        models_letter_prose(token, len(items))
+        + f"<div class='cards'>{''.join(model_card(rec) for rec in items)}</div>"
+        + "<p class='muted'><a href='/models'>全部分组</a></p>"
+    )
+    return page(
+        title,
+        body,
+        current="models",
+        description=desc,
+        path=href,
+        crumbs=[("/", "首页"), ("/models", "按模型查看"), (href, title)],
+        ld={
+            "@context": "https://schema.org",
+            "@type": "CollectionPage",
+            "name": title,
+            "url": SITE + href,
+            "inLanguage": "zh-CN",
+            "description": desc,
+            "isPartOf": {"@type": "CollectionPage", "name": "按模型查看排名", "url": SITE + "/models"},
+            "mainEntity": {
+                "@type": "ItemList",
+                "numberOfItems": len(items),
+                "itemListElement": [
+                    {
+                        "@type": "ListItem",
+                        "position": i,
+                        "name": rec["name"],
+                        "url": SITE + "/model/" + urllib.parse.quote(rec.get("slug") or model_slug(rec["name"])),
+                    }
+                    for i, rec in enumerate(items, 1)
+                ],
+            },
+        },
+    ), 200
 
 
 def model_page(data, slug):
@@ -841,6 +1071,7 @@ def model_page(data, slug):
         return page(
             "没有这个模型",
             "<p>当前榜单里没有这个名字。</p>",
+            current="models",
             path=f"/model/{slug}",
             robots="noindex",
         ), 404
@@ -882,7 +1113,7 @@ def model_page(data, slug):
 <tbody>{''.join(rows)}</tbody>
 </table></div>
 {related_html}
-<p class="muted"><a href="/models">全部模型</a></p>
+<p class="muted"><a href="{escape(bucket_href(model_bucket(name)))}">{escape(models_letter_title(model_bucket(name)))}</a> · <a href="/models">全部模型</a></p>
 """
     ld = {
         "@context": "https://schema.org",
@@ -909,6 +1140,7 @@ def model_page(data, slug):
     return page(
         f"{name} 排名",
         body,
+        current="models",
         description=desc,
         path=f"/model/{rec['slug']}",
         crumbs=[("/", "首页"), ("/models", "按模型查看"), (f"/model/{rec['slug']}", name)],
@@ -991,7 +1223,10 @@ def sitemap_xml(data):
     by_page = {}
     for board in data.get("boards") or []:
         by_page.setdefault(board.get("page"), []).append(board)
-        add(f"{SITE}/{board.get('page')}/{board.get('key')}", rows_as_of(board) or board.get("fetched_at") or "")
+        own = f"/{board.get('page')}/{board.get('key')}"
+        if indexable_board_path(board, data.get("boards") or []) != own:
+            continue
+        add(SITE + own, rows_as_of(board) or board.get("fetched_at") or "")
     for key in PAGES:
         times = [rows_as_of(board) or board.get("fetched_at") or "" for board in by_page.get(key, [])]
         add(SITE + "/" + key, max(times) if times else data.get("synced_at") or "")
@@ -1000,6 +1235,8 @@ def sitemap_xml(data):
     for item in posts:
         add(f"{SITE}/blog/{item['slug']}", item.get("published") or "")
     add(SITE + "/models", data.get("synced_at") or "")
+    for bucket, _items in grouped_models(data):
+        add(SITE + bucket_href(bucket), data.get("synced_at") or "")
     for rec in model_index(data).values():
         times = []
         for hit in rec.get("hits") or []:
@@ -1057,7 +1294,7 @@ def blog_list():
         cards.append(
             f'<a class="card" href="/blog/{escape(item.get("slug") or "")}">'
             f'<strong>{escape(item.get("title") or "")}</strong>'
-            f'<span class="muted">{escape(item.get("published") or "")} · {escape(item.get("summary") or "")}</span></a>'
+            f'<span class="muted">{escape(display_time(item.get("published") or ""))} · {escape(item.get("summary") or "")}</span></a>'
         )
     card_html = f"<div class='cards'>{''.join(cards)}</div>" if cards else ""
     desc = blog_index_description()
@@ -1094,7 +1331,7 @@ def blog_post(slug):
     paragraphs = "".join(f"<p>{part}</p>" for part in post.get("paragraphs") or [])
     published = post.get("published") or ""
     body = (
-        f'<p class="muted">{escape(published)}</p>{paragraphs}'
+        f'<p class="muted">{time_html(published) or escape(published)}</p>{paragraphs}'
         f'{blog_post_note(published)}'
         f'<p class="muted"><a href="/blog">全部专栏</a></p>'
     )
@@ -1213,7 +1450,7 @@ SECURITY_HEADERS = (
     (
         "Content-Security-Policy",
         "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; "
-        "script-src 'unsafe-inline'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'",
+        "script-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'",
     ),
 )
 
@@ -1381,6 +1618,12 @@ class Handler(BaseHTTPRequestHandler):
                 html, status = blog_post(parts[1])
             elif path == "/models":
                 html = models_page(data)
+            elif len(parts) == 2 and parts[0] == "models":
+                token = urllib.parse.unquote(parts[1])
+                if len(token) == 1 and "A" <= token <= "Z":
+                    loc = "/models/" + token.lower()
+                    return 301, "text/plain; charset=utf-8", b"moved\n", (("Location", loc),)
+                html, status = models_bucket_page(data, token)
             elif path == "/advertise":
                 html = advertise_page()
             elif len(parts) == 2 and parts[0] == "model":
@@ -1407,8 +1650,8 @@ class RankServer(ThreadingHTTPServer):
     request_queue_size = 128
 
 
-def serve(port, context=None):
-    httpd = RankServer((HOST, port), Handler)
+def serve(port, context=None, host=None):
+    httpd = RankServer((HOST if host is None else host, port), Handler)
     if context is not None:
         httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
     httpd.serve_forever()
@@ -1416,13 +1659,16 @@ def serve(port, context=None):
 
 if __name__ == "__main__":
     import threading
-    if CERT.exists() and KEY.exists():
+    host, port, enable_tls, cert, key = listen_settings()
+    tls_on = bool(enable_tls and cert.exists() and key.exists())
+    print(f"listen {host}:{port} tls={'on' if tls_on else 'off'}", flush=True)
+    if tls_on:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.load_cert_chain(CERT, KEY)
+        ctx.load_cert_chain(cert, key)
         if AOP_CA.is_file():
             # Require a client cert signed by the rank-only Origin Pull CA.
-            # Port 80 is unchanged so HTTP-01 renewal still works.
+            # The HTTP port is unchanged so HTTP-01 renewal still works.
             ctx.load_verify_locations(cafile=str(AOP_CA))
             ctx.verify_mode = ssl.CERT_REQUIRED
-        threading.Thread(target=serve, args=(443, ctx), daemon=True).start()
-    serve(PORT)
+        threading.Thread(target=serve, args=(443, ctx, host), daemon=True).start()
+    serve(port, host=host)

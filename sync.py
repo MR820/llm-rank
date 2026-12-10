@@ -15,7 +15,19 @@ import urllib.request
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
-from common import acquire_lock, primary_hash, submit_indexnow, SITE
+from common import (
+    SITE,
+    acquire_lock,
+    cell,
+    indexable_board_path,
+    model_col_index,
+    model_slug,
+    primary_hash,
+    submit_indexnow,
+)
+
+# Model pages added to one IndexNow submit. Section and board URLs are not counted.
+INDEXNOW_MODEL_LIMIT = 150
 
 DATA = Path(__import__("os").environ.get("LLM_RANK_DATA", "/var/lib/llm-rank/boards.json"))
 HIST = DATA.parent / "history"
@@ -780,6 +792,72 @@ def record_snapshots(boards):
     tmp.replace(HIST / "index.json")
 
 
+def model_names_in_rows(board):
+    cols = board.get("columns") or []
+    index = model_col_index(cols)
+    if index is None:
+        return []
+    names = []
+    for row in board.get("rows") or []:
+        name = str(cell(row, index) or "").strip()
+        if name:
+            names.append(name)
+    return names
+
+
+def indexnow_targets(changed, boards=None, limit=INDEXNOW_MODEL_LIMIT):
+    """Section URLs, changed board URLs, and model pages those boards name.
+
+    Returns (urls, submitted_model_count, capped). The IndexNow key is not included.
+    """
+    catalog = list(changed or [] if boards is None else boards)
+    urls = [
+        SITE + "/",
+        SITE + "/rank",
+        SITE + "/open",
+        SITE + "/models",
+        SITE + "/feed.xml",
+        SITE + "/sitemap.xml",
+    ]
+    seen_paths = set()
+    slugs = []
+    seen_slugs = set()
+    for item in changed or []:
+        path = indexable_board_path(item, catalog)
+        if path not in seen_paths:
+            seen_paths.add(path)
+            urls.append(SITE + path)
+        for name in model_names_in_rows(item):
+            slug = model_slug(name)
+            if not slug or slug in seen_slugs:
+                continue
+            seen_slugs.add(slug)
+            slugs.append(slug)
+    try:
+        cap = int(limit)
+    except (TypeError, ValueError):
+        cap = INDEXNOW_MODEL_LIMIT
+    if cap < 0:
+        cap = 0
+    chosen = slugs[:cap]
+    for slug in chosen:
+        urls.append(SITE + "/model/" + urllib.parse.quote(slug))
+    return urls, len(chosen), len(slugs) > len(chosen)
+
+
+def notify_indexnow(changed, boards=None, submit=None, limit=INDEXNOW_MODEL_LIMIT):
+    """Submit IndexNow for changed boards. Does not log the key or the URL list."""
+    if not changed:
+        return False, "no-changes"
+    urls, model_count, capped = indexnow_targets(changed, boards, limit=limit)
+    send = submit or submit_indexnow
+    ok, detail = send(urls)
+    extra = f"models={model_count}"
+    if capped:
+        extra += " capped"
+    return ok, f"{detail} {extra}".strip()
+
+
 def run():
     if _sync_deadline is None:
         start_sync_deadline()
@@ -868,10 +946,8 @@ def run():
     print(line, flush=True)
     changed = [item for item in boards if item.get("changed")]
     if changed:
-        urls = [SITE + "/", SITE + "/rank", SITE + "/open", SITE + "/models", SITE + "/feed.xml", SITE + "/sitemap.xml"]
-        for item in changed:
-            urls.append(f"{SITE}/{item.get('page')}/{item.get('key')}")
-        _ok, detail = submit_indexnow(urls)
+        _ok, detail = notify_indexnow(changed, boards)
+        # Short status only. Never print the key or the submitted URL list.
         print(f"indexnow changed={len(changed)} {detail}", flush=True)
 
 

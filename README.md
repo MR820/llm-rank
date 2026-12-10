@@ -16,7 +16,22 @@
 
 榜单数据默认位于 `/var/lib/llm-rank/`（例如 `boards.json`、`history/`、`posts/`）。在本地运行前，请先创建该目录（或把源码中的数据路径改成你自己的目录）。同步脚本也可用环境变量 `LLM_RANK_DATA` 指定 `boards.json` 的路径。
 
-HTTP 服务默认监听 `0.0.0.0:80`。若本机 80 端口需要特权，请用有相应权限的账户运行，或先把 `server.py` 里的端口改成未被占用的本地端口。
+HTTP 服务在不设环境变量时仍监听 `0.0.0.0:80`。证书文件存在时会同时在 443 开启 TLS；没有证书就只提供 HTTP。监听用环境变量，不必改 `server.py`：
+
+| 变量 | 默认 | 作用 |
+| --- | --- | --- |
+| `LLM_RANK_BIND` | 见下 | 监听地址。设了就优先于 `LLM_RANK_HOST` |
+| `LLM_RANK_PORT` | `80`，回环兼容时为 `8080` | HTTP 端口 |
+| `LLM_RANK_ENABLE_TLS` | 开启；回环兼容时关闭 | 设为 `0` 则不加载证书 |
+| `LLM_RANK_CERT` / `LLM_RANK_KEY` | Let's Encrypt 上该站点现有路径 | 可选，用来换证书文件 |
+
+`LLM_RANK_HOST` 在监控脚本里是 SSH 主机名。生产单元目前把它设成 `127.0.0.1`。这个值如果是 IP，就当作监听地址，避免部署后改去听 `0.0.0.0`；如果是主机名则忽略。仅有 `LLM_RANK_HOST=127.0.0.1`、没有端口和 TLS 变量时，进程继续听 `127.0.0.1:8080` 且不开 TLS。主机名不会被当成监听地址。
+
+显式写给 nginx 的例子：
+
+```bash
+LLM_RANK_BIND=127.0.0.1 LLM_RANK_PORT=8080 LLM_RANK_ENABLE_TLS=0 python3 server.py
+```
 
 ## 主要入口
 
@@ -37,7 +52,7 @@ python3 sync.py --snapshot-only
 # 根据磁盘上已有的排名写专栏
 python3 blog.py
 
-# 启动网站（默认 80 端口）
+# 启动网站（未设变量时 0.0.0.0:80；证书存在时另听 443）
 python3 server.py
 ```
 

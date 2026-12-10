@@ -4,6 +4,7 @@
 import importlib
 import re
 import sys
+import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -124,9 +125,9 @@ def assert_no_source_links(html):
 
 
 def assert_marker(html, marker, stamp):
-    match = re.search(re.escape(marker) + r"\s*(\S+)", html)
-    assert match, marker
-    assert match.group(1).startswith(stamp), match.group(1)
+    assert f'{marker}<time datetime="{stamp}">' in html
+    assert server.display_time(stamp) in html
+    assert "（上海）" in html
 
 
 def test_guides_are_unique_and_cover_known_boards():
@@ -155,6 +156,14 @@ def test_home_section_and_markers():
     assert "历史快照" in html
     assert "来源未变，沿用上一份" in html
     assert_marker(html, "最近同步：", "2026-12-04T12:00:00+08:00")
+    assert "最近一次写入的时间是 2026-12-04 12:00（上海）。" in html
+    header = html.split("</header>", 1)[0]
+    assert 'href="/models"' in header
+    assert ">按模型</a>" in header
+    csp = dict(server.SECURITY_HEADERS)["Content-Security-Policy"]
+    assert "script-src 'none'" in csp
+    assert "script-src 'unsafe-inline'" not in csp
+    assert "style-src 'unsafe-inline'" in csp
     assert ">广告<" in html
     desc = editorial.home_description(data["boards"])
     assert f'<meta name="description" content="{desc}">' in html
@@ -196,6 +205,13 @@ def test_board_pages_quote_real_rows_only():
     assert "样例丁" not in prose(arena)
     assert "来源未变，沿用上一份名次。" in arena
     assert_marker(arena, "记录时间：", "2026-12-04T12:00:00+08:00")
+    assert "onchange" not in arena
+    assert 'method="get"' in arena
+    assert 'name="snap"' in arena
+    assert 'type="submit"' in arena
+    scripts = re.findall(r"<script\b([^>]*)>", arena)
+    assert scripts
+    assert all("application/ld+json" in tag for tag in scripts)
     assert 'href="/open/arena"' in arena
     assert "Elo 是同一列" in arena
     assert editorial.board_description("rank", "arena", "LMSYS Chatbot Arena") in arena
@@ -217,6 +233,18 @@ def test_board_pages_quote_real_rows_only():
     assert "两页规则不同" not in hf
     assert 'href="/open/huggingface"' in hf
     assert "过滤和名次规则不同" not in hf
+    assert 'rel="canonical" href="https://rank.seqandchem.com/open/huggingface"' in hf
+    assert_no_source_links(hf)
+    opened_hf, _ = server.board_page(data, "open", "huggingface")
+    assert 'href="/rank/huggingface"' in opened_hf
+    assert 'rel="canonical" href="https://rank.seqandchem.com/open/huggingface"' in opened_hf
+    split = sample()
+    for item in split["boards"]:
+        if item["page"] == "rank" and item["key"] == "huggingface":
+            item["rows"] = [["9", "样例丙", "11", "1", "2", "3", "4", "5", "mit", "7"]]
+    split_hf, _ = server.board_page(split, "rank", "huggingface")
+    assert 'rel="canonical" href="https://rank.seqandchem.com/rank/huggingface"' in split_hf
+    assert 'href="/open/huggingface"' in split_hf
 
     compass, _ = server.board_page(data, "open", "opencompass")
     assert "不沿用含对照行的原名次" in compass
@@ -302,9 +330,59 @@ def test_models_index_and_blog_index():
     assert "不另做加权总分" in html
     assert "当前 5 页" in html or "当前 6 页" in html or "当前 4 页" in html
     assert "共 N 个榜" in html
+    assert "按首字母或首字分成" in html
+    assert 'href="/models/%E6%A0%B7"' in html
+    header = html.split("</header>", 1)[0]
+    assert 'class="on" href="/models"' in header
+    letter, status = server.models_bucket_page(data, "样")
+    assert status == 200
+    assert_no_source_links(letter)
+    for name in ("样例甲", "样例乙", "样例丙", "样例丁", "样例戊"):
+        assert name in letter
+        slug = server.model_slug(name)
+        assert f'href="/model/{slug}"' in letter
+    assert "全部分组" in letter
+    missing, status = server.models_bucket_page(data, "q")
+    assert status == 404
+    assert "noindex" in missing
+    bad, status = server.models_bucket_page(data, "../secret")
+    assert status == 404
     empty = server.models_page({"synced_at": "", "boards": []})
     assert "现在还没有模型行" in empty
     assert "当前 0 页" not in empty
+
+    extra = sample()
+    extra["boards"][0]["rows"] = list(extra["boards"][0]["rows"]) + [
+        ["2", "Alpha", "org", "Proprietary", "1", "1", "2026-11-22"],
+        ["3", "3beta", "org", "Proprietary", "1", "1", "2026-11-22"],
+    ]
+    hub = server.models_page(extra)
+    assert 'href="/models/a"' in hub
+    assert 'href="/models/0-9"' in hub
+    alpha, status = server.models_bucket_page(extra, "a")
+    assert status == 200
+    assert "Alpha" in alpha
+    assert "样例甲" not in alpha
+    digits, status = server.models_bucket_page(extra, "0-9")
+    assert status == 200
+    assert "3beta" in digits
+    model_html, status = server.model_page(data, "样例甲")
+    assert status == 200
+    assert 'href="/models/%E6%A0%B7"' in model_html
+
+    xml = server.sitemap_xml(data).decode()
+    assert "https://rank.seqandchem.com/open/huggingface" in xml
+    assert "https://rank.seqandchem.com/rank/huggingface" not in xml
+    assert "https://rank.seqandchem.com/models/%E6%A0%B7" in xml
+    for rec in server.model_index(data).values():
+        assert "/model/" + urllib.parse.quote(rec["slug"]) in xml
+    split = sample()
+    for item in split["boards"]:
+        if item["page"] == "rank" and item["key"] == "huggingface":
+            item["rows"] = [["9", "样例丙", "11", "1", "2", "3", "4", "5", "mit", "7"]]
+    split_xml = server.sitemap_xml(split).decode()
+    assert "https://rank.seqandchem.com/rank/huggingface" in split_xml
+    assert "https://rank.seqandchem.com/open/huggingface" in split_xml
 
     blog = server.blog_list()
     assert "每周一中午" in blog
@@ -331,8 +409,47 @@ def test_blog_post_keeps_article_and_adds_freeze_note():
     assert "这一期只写已经落盘的名次。样例甲在盲测最前。" in html
     assert "不会回改这篇文章" in html
     assert "2026-11-30T13:10:27+08:00" in html
+    assert "2026-11-30 13:10（上海）" in html
+    assert 'datetime="2026-11-30T13:10:27+08:00"' in html
     assert "2026年第49周：现在最靠前的模型。Arena 前三是样例甲。" in html
     assert_no_source_links(html)
+
+
+def test_listen_settings_default_and_production_overlay():
+    host, port, tls, cert, key = server.listen_settings({})
+    assert (host, port, tls) == ("0.0.0.0", 80, True)
+    assert str(cert) == "/etc/letsencrypt/live/rank.seqandchem.com/fullchain.pem"
+    assert str(key) == "/etc/letsencrypt/live/rank.seqandchem.com/privkey.pem"
+    host, port, tls, _, _ = server.listen_settings({"LLM_RANK_HOST": "rank.example"})
+    assert (host, port, tls) == ("0.0.0.0", 80, True)
+    host, port, tls, _, _ = server.listen_settings({"LLM_RANK_HOST": "127.0.0.1"})
+    assert (host, port, tls) == ("127.0.0.1", 8080, False)
+    host, port, tls, _, _ = server.listen_settings({
+        "LLM_RANK_HOST": "127.0.0.1",
+        "LLM_RANK_PORT": "80",
+        "LLM_RANK_ENABLE_TLS": "1",
+    })
+    assert (host, port, tls) == ("127.0.0.1", 80, True)
+    host, port, tls, cert, key = server.listen_settings({
+        "LLM_RANK_HOST": "203.0.113.8",
+        "LLM_RANK_BIND": "127.0.0.1",
+        "LLM_RANK_PORT": "8080",
+        "LLM_RANK_ENABLE_TLS": "0",
+        "LLM_RANK_CERT": "/tmp/fullchain.pem",
+        "LLM_RANK_KEY": "/tmp/privkey.pem",
+    })
+    assert (host, port, tls) == ("127.0.0.1", 8080, False)
+    assert str(cert) == "/tmp/fullchain.pem"
+    assert str(key) == "/tmp/privkey.pem"
+    assert server.listen_settings({"LLM_RANK_PORT": "nope"})[1] == 80
+    assert server.listen_settings({"LLM_RANK_PORT": "0"})[1] == 80
+    assert server.listen_settings({"LLM_RANK_PORT": "65536"})[1] == 80
+    assert server.listen_settings({"LLM_RANK_ENABLE_TLS": "false"})[2] is False
+    assert server.listen_settings({"LLM_RANK_ENABLE_TLS": ""})[2] is True
+    req = type("Req", (), {"path": "/models/A"})()
+    status, _ctype, _body, headers = server.Handler._build(req)
+    assert status == 301
+    assert dict(headers)["Location"] == "/models/a"
 
 
 def test_unknown_board_does_not_invent_a_top_score():
