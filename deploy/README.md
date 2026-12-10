@@ -16,7 +16,7 @@ HTTP 403 算失败。不要为了让探针通过而关闭 Bot Fight Mode 或 Bro
 
 - 公开页面返回 HTTP 200：`/`、`/rank`、`/open`、`/blog`、`/models`
 - `/healthz` 与 `/readyz` 返回 HTTP 200，且正文去掉空白后是 `ok`
-- 首页「最近同步」时间，以及 `/rank/arena`、`/open/arena` 的「记录时间」，带时区且距离检查时刻不超过 36 小时
+- 首页「最近同步」时间，以及 `/rank/arena`、`/open/arena` 的「记录时间」，带时区且距离检查时刻不超过 36 小时。页面上写成 `2026-12-05 12:01（上海）` 这样的上海时间，时刻在 `<time datetime>` 里。探针认这个属性，也认旧的 ISO 原文
 - 本机 cron 额外要求 systemd 单元处于 `active`
 
 36 小时与站点 `/readyz` 使用同一条线：刚好 36 小时仍算新鲜，更老则失败。站点大约每天 12:00（Asia/Shanghai）同步一次。只看 HTTP 200 不够，页面可以在同步停住之后继续正常渲染。
@@ -82,6 +82,25 @@ HTTP 403 算失败。不要为了让探针通过而关闭 Bot Fight Mode 或 Bro
 Worker 名称是 `llm-rank-uptime`，KV 标题是 `llm_rank_uptime`，计划是 `*/5 * * * *`。它只有 `scheduled` 处理函数，没有公开的 HTTP 入口。密钥是上面的三个飞书应用变量，通过 `deploy.sh` 写成 Worker secret，不进 git。
 
 `load-feishu-secrets.sh` 会从 llm-rank 主机读取 `/opt/llm-rank-monitor/feishu.env`。使用前设置 `LLM_RANK_HOST` 和 `LLM_RANK_SSH_KEY`。这是 llm-rank 那台机器，不是 SeqChem 主站。
+
+## 站点进程的监听
+
+不设环境变量时，进程仍是 `0.0.0.0:80`，证书文件存在才开 TLS。生产 drop-in 现在是 `LLM_RANK_HOST=127.0.0.1`。这个值是 IP，所以会当作监听地址：端口和 TLS 都没另设时，继续听 `127.0.0.1:8080`，并且不开 TLS。因此只换成这份 `server.py`、不改 drop-in，也不会改去绑 `0.0.0.0:80` 或打开 TLS。
+
+`LLM_RANK_HOST` 若是主机名（监控脚本用来 SSH 的那台机器），不当监听地址。`LLM_RANK_BIND` 优先于它。
+
+以后可以把 drop-in 写成下面这样，并在同一份文件里同时改掉，不要只把 `LLM_RANK_HOST` 换成 `LLM_RANK_BIND` 就停下来（那样端口会回到 80，TLS 也会按证书是否存在打开）：
+
+```
+[Service]
+Environment=LLM_RANK_BIND=127.0.0.1
+Environment=LLM_RANK_PORT=8080
+Environment=LLM_RANK_ENABLE_TLS=0
+```
+
+证书仍由本进程加载时，再加 `LLM_RANK_CERT` 和 `LLM_RANK_KEY`。路径只放在这台机器的 drop-in 里，不要提交进仓库。不设这两个变量时，仍用原来的 Let's Encrypt 文件。
+
+部署站点时，把本仓库的探针一并换上：本机 cron 用的是 `/opt/llm-rank-monitor` 里的副本，Worker 要重新发布。新探针同时认旧的 ISO 原文和新的 `<time datetime>`，可以先更新探针再更新站点。这次改动本身不部署这些探针。
 
 ## 不要一起改的东西
 

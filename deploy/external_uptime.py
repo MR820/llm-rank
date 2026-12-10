@@ -12,7 +12,8 @@ Each ``--page`` must return HTTP 200. Each ``--health`` URL must return HTTP
 200 with a body of ``ok`` (the live ``/healthz`` and ``/readyz`` responses).
 The homepage ``最近同步`` time and each board page ``记录时间`` must be
 timezone-aware and younger than 36 hours. A page that renders HTTP 200 while
-the noon sync is stale is still a failure.
+the noon sync is stale is still a failure. The stamp may be the raw ISO text
+after the marker, or the ``datetime`` attribute of a following ``<time>``.
 """
 
 from __future__ import annotations
@@ -112,6 +113,21 @@ def parse_stamp(value: str) -> datetime | None:
     return stamp
 
 
+def extract_stamp(html: str, marker: str) -> str | None:
+    """ISO stamp after a marker: ``<time datetime>`` or the historical raw text."""
+    pos = html.find(marker)
+    if pos < 0:
+        return None
+    window = html[pos + len(marker): pos + len(marker) + 500]
+    tagged = re.search(r"""datetime=["']""" + _STAMP, window)
+    if tagged:
+        return tagged.group(1)
+    legacy = re.match(r"\s*" + _STAMP, window)
+    if legacy:
+        return legacy.group(1)
+    return None
+
+
 def stamp_error(
     label: str,
     html: str,
@@ -119,10 +135,10 @@ def stamp_error(
     now: datetime,
     max_age: timedelta,
 ) -> str | None:
-    match = re.search(re.escape(marker) + r"\s*" + _STAMP, html)
-    if not match:
+    found = extract_stamp(html, marker)
+    if not found:
         return f"{label} timestamp missing"
-    stamp = parse_stamp(match.group(1))
+    stamp = parse_stamp(found)
     if stamp is None:
         return f"{label} timestamp unparsable"
     if stamp > now + FUTURE_SLACK:

@@ -20,5 +20,6 @@ jobs:
         run: |
           set -euo pipefail
           python3 tests/test_editorial.py
+          python3 tests/test_sync.py
           python3 tests/test_external_uptime.py
           node --test tests/uptime_worker.test.mjs

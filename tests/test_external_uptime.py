@@ -241,6 +241,43 @@ def test_stamp_threshold_matches_ready_rule():
     assert "timestamp missing" in UPTIME.stamp_error(
         "board record time", naive, UPTIME.BOARD_MARKER, now, UPTIME.STALE_AFTER
     )
+    wrapped = (
+        "<p class='muted'>最近同步："
+        "<time datetime=\"2026-12-03T12:00:00+08:00\">2026-12-03 12:00（上海）</time></p>"
+    )
+    assert UPTIME.stamp_error(
+        "homepage last-sync", wrapped, UPTIME.HOME_MARKER, now, UPTIME.STALE_AFTER
+    ) is None
+
+
+def test_rendered_sync_time_stays_probeable():
+    sys.path.insert(0, str(ROOT))
+    import server
+    stamp = (datetime.now(SH) - timedelta(hours=2)).isoformat(timespec="seconds")
+    data = {
+        "synced_at": stamp,
+        "boards": [{
+            "page": "rank",
+            "key": "arena",
+            "title": "Arena",
+            "source_name": "Arena",
+            "about": "盲测。",
+            "columns": ["排名", "模型"],
+            "rows": [["1", "甲"]],
+            "fetched_at": stamp,
+            "rows_at": stamp,
+            "at": stamp,
+        }],
+    }
+    home = server.home(data)
+    board, status = server.board_page(data, "rank", "arena")
+    assert status == 200
+    now = datetime.now(SH)
+    assert UPTIME.stamp_error("homepage last-sync", home, UPTIME.HOME_MARKER, now, UPTIME.STALE_AFTER) is None
+    assert UPTIME.stamp_error("board record time", board, UPTIME.BOARD_MARKER, now, UPTIME.STALE_AFTER) is None
+    assert "（上海）" in home and "（上海）" in board
+    assert f'datetime="{stamp}"' in home
+    assert f'datetime="{stamp}"' in board
 
 
 def test_health_body_must_be_ok():

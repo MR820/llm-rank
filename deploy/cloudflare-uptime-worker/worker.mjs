@@ -64,16 +64,27 @@ async function fetchText(fetchImpl, url, accept, timeoutMs) {
   }
 }
 
+export function extractStamp(html, marker) {
+  const text = String(html);
+  const pos = text.indexOf(marker);
+  if (pos < 0) return null;
+  const slice = text.slice(pos + marker.length, pos + marker.length + 500);
+  const tagged = slice.match(new RegExp("datetime=[\"']" + STAMP_SRC));
+  if (tagged) return tagged[1];
+  const legacy = slice.match(new RegExp("^\\s*" + STAMP_SRC));
+  if (legacy) return legacy[1];
+  return null;
+}
+
 export function freshnessError(label, html, marker, nowMs, maxAgeMs) {
-  const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = String(html).match(new RegExp(escaped + "\\s*" + STAMP_SRC));
-  if (!match) return `${label} timestamp missing`;
-  const stamp = Date.parse(match[1]);
+  const found = extractStamp(html, marker);
+  if (!found) return `${label} timestamp missing`;
+  const stamp = Date.parse(found);
   if (Number.isNaN(stamp)) return `${label} timestamp unparsable`;
   if (stamp > nowMs + FUTURE_SLACK_MS) return `${label} timestamp in the future`;
   if (stamp < nowMs - maxAgeMs) {
     const hours = Math.round(maxAgeMs / 3600000);
-    return `${label} stale: ${match[1]} is older than ${hours}h`;
+    return `${label} stale: ${found} is older than ${hours}h`;
   }
   return null;
 }

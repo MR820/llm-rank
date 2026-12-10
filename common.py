@@ -136,6 +136,97 @@ def model_family_key(name):
     return model_merge_key(text)
 
 
+def model_bucket(name):
+    """First-character group for /models. ASCII letters, digits, one Han character, or other."""
+    text = str(name or "").strip()
+    if not text:
+        return "other"
+    ch = text[0]
+    if ch.isascii() and ch.isalpha():
+        return ch.lower()
+    if ch.isdigit():
+        return "0-9"
+    if "\u4e00" <= ch <= "\u9fff":
+        return ch
+    return "other"
+
+
+def _parse_clock(value):
+    from datetime import datetime, timedelta, timezone
+    text = str(value or "").strip()
+    if not text:
+        return None
+    raw = text[:-1] + "+00:00" if text.endswith("Z") else text
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone(timedelta(hours=8)))
+    return dt
+
+
+def display_time(value):
+    """Asia/Shanghai clock text: 2026-12-05 12:01（上海）. Unparseable input is unchanged."""
+    from datetime import timedelta, timezone
+    dt = _parse_clock(value)
+    if dt is None:
+        return str(value or "").strip()
+    local = dt.astimezone(timezone(timedelta(hours=8)))
+    return local.strftime("%Y-%m-%d %H:%M") + "（上海）"
+
+
+_MACHINE_STAMP = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$"
+)
+
+
+def machine_datetime(value):
+    """ISO timestamp for <time datetime>. Keeps an already-valid stamp as written."""
+    from datetime import timedelta, timezone
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if _MACHINE_STAMP.fullmatch(text):
+        return text
+    dt = _parse_clock(text)
+    if dt is None:
+        return ""
+    return dt.astimezone(timezone(timedelta(hours=8))).isoformat(timespec="seconds")
+
+
+def same_board_table(left, right):
+    """True when two board records show the same columns and rows."""
+    if not left or not right:
+        return False
+    return list(left.get("columns") or []) == list(right.get("columns") or []) and list(
+        left.get("rows") or []
+    ) == list(right.get("rows") or [])
+
+
+def indexable_board_path(board, boards):
+    """Sitemap, canonical, and IndexNow path for one board.
+
+    /rank/huggingface and /open/huggingface are two entrances to one open-weight
+    table. When the rows match, only /open/huggingface is the indexable URL.
+    If the rows ever diverge, each page keeps its own URL.
+    """
+    page = str((board or {}).get("page") or "")
+    key = str((board or {}).get("key") or "")
+    if page == "rank" and key == "huggingface":
+        other = next(
+            (
+                item
+                for item in boards or []
+                if item.get("page") == "open" and item.get("key") == "huggingface"
+            ),
+            None,
+        )
+        if other is not None and same_board_table(board, other):
+            return "/open/huggingface"
+    return f"/{page}/{key}"
+
+
 def parse_rank_value(value):
     text = str(value).strip().replace(",", "")
     if not text:

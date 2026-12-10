@@ -6,7 +6,7 @@
 
 - `GET /`、`/rank`、`/open`、`/blog`、`/models`（HTTP 200）
 - `GET /healthz`、`/readyz`（HTTP 200，正文为 `ok`）
-- 首页「最近同步」和 `/rank/arena`、`/open/arena` 的「记录时间」距离检查时刻不超过 36 小时
+- 首页「最近同步」和 `/rank/arena`、`/open/arena` 的「记录时间」距离检查时刻不超过 36 小时。可读时间是上海时间；探针读 `<time datetime>`，也认旧的 ISO 原文
 
 它把 `state`、`last_check`、`last_result`、`last_alert` 写到 KV 命名空间 `llm_rank_uptime` 的 `status` 键。从正常到故障、从故障到恢复都会发消息；故障持续时每 6 小时再提醒一次。
 
