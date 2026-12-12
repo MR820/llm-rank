@@ -1,13 +1,13 @@
 # llm-rank
 
-面向中文读者的大模型公开榜单汇总站。站点按来源分页展示模型总榜和开源模型榜，只汇总已公开的排名与分数，不编造数据。
+面向中文读者的大模型公开榜单汇总站。站点按来源分页展示模型总榜、开源模型榜和文生视频榜，只汇总已公开的排名与分数，不编造数据。
 
 - 在线站点：https://rank.seqandchem.com/
 - 源码仓库：https://github.com/MR820/llm-rank
 
 ## 项目说明
 
-本仓库是该站点的全部应用代码。它会定期汇总 Arena、Artificial Analysis、LiveBench、Epoch、Hugging Face、司南（OpenCompass）等公开排行榜，将模型总榜与开源榜分开呈现，每一页都标明跟踪的网站。站点还提供模型详情页、历史快照、RSS / Sitemap，以及根据磁盘上已有排名写成的每周专栏。
+本仓库是该站点的全部应用代码。它会定期汇总 Arena、Artificial Analysis、LiveBench、Epoch、Hugging Face、司南（OpenCompass）等公开排行榜，将模型总榜与开源榜分开呈现，并单独列出 Arena 文生视频榜。每一页都标明跟踪的网站。站点还提供模型详情页、历史快照、RSS / Sitemap，以及根据磁盘上已有排名写成的每周专栏。
 
 ## 运行环境
 
