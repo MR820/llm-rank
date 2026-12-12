@@ -130,10 +130,11 @@ def listen_settings(env=None):
     return host, port, enable_tls, cert, key
 
 SITE = "https://rank.seqandchem.com"
-BLURB = "对照多份公开榜的大模型排名与开源模型排名，不另算综合名次。每天 12:00（上海）同步，名次变化才记历史快照。"
+BLURB = "对照多份公开榜的大模型排名、开源模型排名和文生视频排名，不另算综合名次。每天 12:00（上海）同步，名次变化才记历史快照。"
 PAGES = {
     "rank": "模型排名",
     "open": "开源模型排名",
+    "video": "视频生成",
 }
 BRAND = "榜单跟踪"
 GITHUB_REPO = "https://github.com/MR820/llm-rank"
@@ -379,7 +380,7 @@ def page(title, body, current="", description="", path="/", document_title="", c
 <meta property="og:image" content="{escape(image)}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="{escape(BRAND + '：大模型排名与开源模型排名')}">
+<meta property="og:image:alt" content="{escape(BRAND + '：大模型排名、开源模型排名与文生视频')}">
 {published_html}
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="{escape(full_title)}">
@@ -394,7 +395,7 @@ header {{ background:var(--card); border-bottom:1px solid var(--line); }}
 .wrap {{ max-width:1080px; margin:0 auto; padding:20px 20px 48px; }}
 .top {{ display:flex; justify-content:space-between; gap:16px; align-items:end; flex-wrap:wrap; }}
 h1 {{ font-size:28px; line-height:1.2; margin:0; letter-spacing:-0.02em; }}
-nav {{ display:flex; gap:8px; }}
+nav {{ display:flex; gap:8px; flex-wrap:wrap; }}
 nav a {{ text-decoration:none; color:var(--ink); border:1px solid var(--line); padding:6px 12px; border-radius:999px; background:#fff; }}
 nav a.on {{ background:var(--ink); color:#fff; border-color:var(--ink); }}
 .crumbs {{ margin:0 0 14px; color:var(--muted); font-size:13px; }}
@@ -506,7 +507,7 @@ def home(data):
             "@context": "https://schema.org",
             "@type": "WebSite",
             "name": BRAND,
-            "alternateName": ["大模型排名", "开源模型排名"],
+            "alternateName": ["大模型排名", "开源模型排名", "文生视频排名"],
             "url": SITE,
             "inLanguage": "zh-CN",
             "description": desc,
@@ -1608,7 +1609,7 @@ class Handler(BaseHTTPRequestHandler):
         status = 200
         if path == "/":
             html = home(data)
-        elif path in ("/rank", "/open"):
+        elif path[1:] in PAGES:
             html = section(data, path[1:])
         else:
             parts = path.strip("/").split("/")
