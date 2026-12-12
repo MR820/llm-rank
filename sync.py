@@ -234,14 +234,30 @@ def hf_filter(url):
     return json.loads(text)
 
 
-def load_arena_rows():
+ARENA_DATASET = "lmarena-ai/leaderboard-dataset"
+# Text boards stay at 40. The video overall list is short (about 50), so keep
+# the whole category unless it grows past this cap.
+VIDEO_ROW_LIMIT = 100
+
+
+def arena_overall(rows_src):
+    """Keep the overall category. A missing category is left as already filtered."""
+    kept = []
+    for row in rows_src or []:
+        category = str(row.get("category") or "").strip().lower()
+        if category in ("", "overall"):
+            kept.append(row)
+    return kept
+
+
+def load_arena_config(config, empty_error):
     rows_src = []
     offset = 0
     total = None
     while total is None or offset < total:
         q = urllib.parse.urlencode({
-            "dataset": "lmarena-ai/leaderboard-dataset",
-            "config": "text_style_control",
+            "dataset": ARENA_DATASET,
+            "config": config,
             "split": "latest",
             "where": "\"category\"='overall'",
             "offset": offset,
@@ -259,18 +275,32 @@ def load_arena_rows():
         offset += len(batch)
         if offset > 2000:
             break
+    rows_src = arena_overall(rows_src)
     if not rows_src:
-        raise RuntimeError("没有读到 Arena overall 行")
+        raise RuntimeError(empty_error)
     return rows_src
 
 
-def format_arena(rows_src, open_only):
+def load_arena_rows():
+    return load_arena_config("text_style_control", "没有读到 Arena overall 行")
+
+
+def load_video_arena_rows():
+    # Same dataset as the text board. arena.ai itself blocks a plain fetch;
+    # lmarena-ai publishes this config as the text-to-video leaderboard.
+    return load_arena_config("text_to_video", "没有读到 Arena 文生视频 overall 行")
+
+
+def format_arena(rows_src, open_only, limit=40):
     selected = list(rows_src)
     if open_only:
         selected = [r for r in selected if "proprietary" not in str(r.get("license") or "").lower()]
     selected.sort(key=lambda r: (r.get("rank") is None, r.get("rank") or 10**9))
+    cap = 40 if limit is None else int(limit)
+    if cap < 0:
+        cap = 0
     rows = []
-    for i, r in enumerate(selected[:40], 1):
+    for i, r in enumerate(selected[:cap], 1):
         rows.append([
             r.get("rank") or i,
             r.get("model_name") or "",
@@ -288,6 +318,11 @@ def format_arena(rows_src, open_only):
 def fetch_arena(open_only, cache=None):
     src = cache.once("arena", load_arena_rows) if cache is not None else load_arena_rows()
     return format_arena(src, open_only)
+
+
+def fetch_video_arena(cache=None):
+    src = cache.once("arena-video", load_video_arena_rows) if cache is not None else load_video_arena_rows()
+    return format_arena(src, False, limit=VIDEO_ROW_LIMIT)
 
 
 def load_hf_rows():
@@ -815,6 +850,7 @@ def indexnow_targets(changed, boards=None, limit=INDEXNOW_MODEL_LIMIT):
         SITE + "/",
         SITE + "/rank",
         SITE + "/open",
+        SITE + "/video",
         SITE + "/models",
         SITE + "/feed.xml",
         SITE + "/sitemap.xml",
@@ -883,6 +919,10 @@ def run():
          "跟踪前沿模型在数学和科学推理上的能力上限。分数来自官方 eci_scores.csv。",
          ["排名", "模型", "机构", "ECI", "区间下限", "区间上限", "发布日期", "可获得性"],
          lambda: (fetch_epoch(), "")),
+        ("video", "arena", "LMSYS Chatbot Arena · 文生视频", "https://arena.ai/leaderboard/video/text-to-video",
+         "加州大学伯克利分校等机构发起的 Arena 文生视频盲测。匿名对比两段生成视频，用人类投票打出 Arena 分数。",
+         ["排名", "模型", "机构", "许可", "Arena 分数", "票数", "榜单日期"],
+         lambda: fetch_video_arena(cache)),
         ("open", "artificial-analysis", "Artificial Analysis · Open Weights", "https://artificialanalysis.ai/leaderboards/models",
          "同一个 Artificial Analysis 网站。这一页只保留页面数据里 isOpenWeights 为真的模型。",
          ["排名", "模型", "机构", "权重", "智力指数", "输出速度 tok/s", "输出价格 $/1M"],

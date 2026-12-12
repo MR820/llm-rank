@@ -133,7 +133,9 @@ def assert_marker(html, marker, stamp):
 def test_guides_are_unique_and_cover_known_boards():
     texts = list(editorial.BOARD_GUIDE.values())
     assert len(texts) == len(set(texts))
-    assert len(texts) >= 12
+    assert len(texts) >= 13
+    assert ("video", "arena") in editorial.BOARD_GUIDE
+    assert ("video", "arena") in editorial.BOARD_DESC
     descs = list(editorial.BOARD_DESC.values())
     assert len(descs) == len(set(descs)) == len(texts)
     for text in texts:
@@ -213,6 +215,7 @@ def test_board_pages_quote_real_rows_only():
     assert scripts
     assert all("application/ld+json" in tag for tag in scripts)
     assert 'href="/open/arena"' in arena
+    assert 'href="/video/arena"' not in arena
     assert "Elo 是同一列" in arena
     assert editorial.board_description("rank", "arena", "LMSYS Chatbot Arena") in arena
     assert ">广告<" in arena
@@ -450,6 +453,78 @@ def test_listen_settings_default_and_production_overlay():
     status, _ctype, _body, headers = server.Handler._build(req)
     assert status == 301
     assert dict(headers)["Location"] == "/models/a"
+
+
+def test_video_board_stands_alone():
+    data = sample()
+    data["boards"].append(board(
+        "video", "arena", "LMSYS Chatbot Arena · 文生视频", ARENA_COLS,
+        [
+            ["1", "样例视频", "lab", "Proprietary", "1510.4", "30", "2026-11-30"],
+            ["4", "样例甲", "lab", "Proprietary", "1400.0", "8", "2026-11-30"],
+        ],
+        "文生视频盲测。",
+        source_url="https://arena.ai/leaderboard/video/text-to-video",
+        changed=False,
+    ))
+    html = server.home(data)
+    assert_no_source_links(html)
+    assert "「视频生成」1 张" in html
+    assert "文生视频的分数只在视频生成那一页里比" in html
+    header = html.split("</header>", 1)[0]
+    visible = html.split("<header>", 1)[1].split("</header>", 1)[0]
+    assert ">视频生成</a>" in header
+    assert ">榜单跟踪<" in visible
+    assert "seqandchem" not in visible.lower()
+    assert "seqandchem" not in body(html).lower()
+
+    section = server.section(data, "video")
+    assert_no_source_links(section)
+    assert "文生视频模型的公开排名" in section
+    assert 'href="/rank"' in section
+    assert 'href="/open"' in section
+    assert 'href="/video/arena"' in section
+    assert editorial.section_description("video", data["boards"]) in section
+
+    page_html, status = server.board_page(data, "video", "arena")
+    assert status == 200
+    assert_no_source_links(page_html)
+    assert "样例视频" in page_html
+    assert "1510.4" in page_html
+    assert "不是同一场对战" in page_html
+    assert 'href="/rank/arena"' in page_html
+    assert "去掉了闭源行" not in page_html
+    assert "来源未变，沿用上一份名次。" in page_html
+    assert editorial.board_description("video", "arena", "LMSYS Chatbot Arena · 文生视频") in page_html
+    assert 'rel="canonical" href="https://rank.seqandchem.com/video/arena"' in page_html
+    assert ">广告<" in page_html
+
+    rank_html, _ = server.board_page(data, "rank", "arena")
+    assert 'href="/video/arena"' in rank_html
+    assert "Elo 是同一列" in rank_html
+    assert_no_source_links(rank_html)
+
+    model_html, status = server.model_page(data, "样例甲")
+    assert status == 200
+    assert "文生视频的名次来自另一场投票" in model_html
+    assert_no_source_links(model_html)
+
+    only, status = server.model_page(data, "样例视频")
+    assert status == 200
+    assert "目前只在这一张榜上出现" in only
+    assert "LMSYS Chatbot Arena · 文生视频 第 1 名（Arena 分数 1510.4）" in only
+    assert "另一场投票" not in only
+
+    xml = server.sitemap_xml(data).decode()
+    assert "<loc>https://rank.seqandchem.com/video</loc>" in xml
+    assert "<loc>https://rank.seqandchem.com/video/arena</loc>" in xml
+    assert "arena.ai" not in xml
+    feed = server.rss_feed(data).decode()
+    assert "文生视频" in feed
+    assert "arena.ai" not in feed
+    bare = server.sitemap_xml(sample()).decode()
+    assert "<loc>https://rank.seqandchem.com/video</loc>" in bare
+    assert "/video/arena" not in bare
 
 
 def test_unknown_board_does_not_invent_a_top_score():
