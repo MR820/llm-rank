@@ -2,8 +2,10 @@
 """Editorial copy stays specific, uses only fixture rows, and does not link source boards."""
 
 import importlib
+import json
 import re
 import sys
+import tempfile
 import urllib.parse
 from pathlib import Path
 
@@ -135,7 +137,11 @@ def test_guides_are_unique_and_cover_known_boards():
     assert len(texts) == len(set(texts))
     assert len(texts) >= 13
     assert ("video", "arena") in editorial.BOARD_GUIDE
+    assert ("video", "image-to-video") in editorial.BOARD_GUIDE
+    assert ("video", "video-edit") in editorial.BOARD_GUIDE
     assert ("video", "arena") in editorial.BOARD_DESC
+    assert ("video", "image-to-video") in editorial.BOARD_DESC
+    assert ("video", "video-edit") in editorial.BOARD_DESC
     descs = list(editorial.BOARD_DESC.values())
     assert len(descs) == len(set(descs)) == len(texts)
     for text in texts:
@@ -525,6 +531,219 @@ def test_video_board_stands_alone():
     bare = server.sitemap_xml(sample()).decode()
     assert "<loc>https://rank.seqandchem.com/video</loc>" in bare
     assert "/video/arena" not in bare
+
+
+def test_image_and_edit_video_boards_stay_separate():
+    data = sample()
+    data["boards"].extend([
+        board(
+            "video", "arena", "LMSYS Chatbot Arena · 文生视频", ARENA_COLS,
+            [["1", "样例文生", "lab", "Proprietary", "1540.6", "30", "2026-11-30"]],
+            "文生视频盲测。",
+            source_url="https://arena.ai/leaderboard/video/text-to-video",
+        ),
+        board(
+            "video", "image-to-video", "LMSYS Chatbot Arena · 图生视频", ARENA_COLS,
+            [
+                ["1", "样例图生", "lab", "Proprietary", "1510.3", "40", "2026-11-30"],
+                ["2", "样例甲", "lab", "Proprietary", "1497.8", "12", "2026-11-30"],
+            ],
+            "图生视频盲测。",
+            source_url="https://arena.ai/leaderboard/video/image-to-video",
+        ),
+        board(
+            "video", "video-edit", "LMSYS Chatbot Arena · 视频编辑", ARENA_COLS,
+            [["1", "样例剪辑", "lab", "Proprietary", "1423.6", "9", "2026-11-10"]],
+            "视频编辑盲测。",
+            source_url="https://arena.ai/leaderboard/video/video-edit",
+        ),
+    ])
+    home = server.home(data)
+    assert_no_source_links(home)
+    assert "「视频生成」3 张" in home
+    assert "文生视频、图生视频、视频编辑的分数各自只在自己那一页里比" in home
+    section = server.section(data, "video")
+    assert_no_source_links(section)
+    assert "文生视频、图生视频、视频编辑的公开排名" in section
+    assert 'href="/video/arena"' in section
+    assert 'href="/video/image-to-video"' in section
+    assert 'href="/video/video-edit"' in section
+    assert editorial.section_description("video", data["boards"]) in section
+
+    image_html, status = server.board_page(data, "video", "image-to-video")
+    assert status == 200
+    assert_no_source_links(image_html)
+    assert "样例图生" in image_html
+    assert "1510.3" in image_html
+    assert "图生视频表" in image_html
+    assert 'href="/rank/arena"' in image_html
+    assert 'href="/video/arena"' in image_html
+    assert 'href="/video/video-edit"' in image_html
+    assert "去掉了闭源行" not in image_html
+    assert 'rel="canonical" href="https://rank.seqandchem.com/video/image-to-video"' in image_html
+
+    edit_html, status = server.board_page(data, "video", "video-edit")
+    assert status == 200
+    assert_no_source_links(edit_html)
+    assert "样例剪辑" in edit_html
+    assert "1423.6" in edit_html
+    assert "视频编辑表" in edit_html
+    assert 'href="/video/image-to-video"' in edit_html
+    assert "arena.ai" not in edit_html
+
+    rank_html, _ = server.board_page(data, "rank", "arena")
+    assert_no_source_links(rank_html)
+    assert 'href="/video/arena"' in rank_html
+    assert 'href="/video/image-to-video"' in rank_html
+    assert 'href="/video/video-edit"' in rank_html
+
+    model_html, status = server.model_page(data, "样例甲")
+    assert status == 200
+    assert "图生视频的名次来自另一场投票" in model_html
+    assert "文生视频的名次来自另一场投票" not in model_html
+    missing, status = server.board_page(data, "video", "not-a-video-board")
+    assert status == 404
+    assert "没有这个榜单" in missing
+
+    xml = server.sitemap_xml(data).decode()
+    assert "<loc>https://rank.seqandchem.com/video/image-to-video</loc>" in xml
+    assert "<loc>https://rank.seqandchem.com/video/video-edit</loc>" in xml
+    assert "arena.ai" not in xml
+
+
+def _write_snapshot(root, page, key, sid, body):
+    folder = root / "history" / page / key
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{sid}.json").write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+
+
+def test_retired_model_url_quotes_last_snapshot_only():
+    data = sample()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "boards.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        old = {
+            "id": "20261101T120000",
+            "at": "2026-11-01T12:00:00+08:00",
+            "page": "rank",
+            "key": "arena",
+            "title": "LMSYS Chatbot Arena",
+            "source_url": "https://arena.ai/leaderboard",
+            "columns": ARENA_COLS,
+            "rows": [[
+                "18", "o4-mini-2025-04-16-high", "openai", "Proprietary",
+                "1401.2", "100", "2026-10-01",
+            ]],
+        }
+        new = {
+            "id": "20261201T120000",
+            "at": "2026-12-01T12:00:00+08:00",
+            "page": "rank",
+            "key": "arena",
+            "title": "LMSYS Chatbot Arena",
+            "source_url": "https://arena.ai/leaderboard",
+            "columns": ARENA_COLS,
+            "rows": [[
+                "7", "o4-mini-2025-04-16-high", "openai", "Proprietary",
+                "1333.3", "80", "2026-11-20",
+            ]],
+        }
+        blank = {
+            "id": "20261001T120000",
+            "at": "2026-10-01T12:00:00+08:00",
+            "page": "open",
+            "key": "arena",
+            "title": "LMSYS Chatbot Arena · Open Weights",
+            "columns": ARENA_COLS,
+            "rows": [["", "retired-no-rank", "org", "MIT", "", "1", "2026-09-01"]],
+        }
+        escaped = {
+            "id": "20260901T120000",
+            "at": "2026-09-01T12:00:00+08:00",
+            "page": "rank",
+            "key": "livebench",
+            "title": "LiveBench",
+            "columns": ["排名", "模型", "综合"],
+            "rows": [["3", "样例<旧>", "61.5"]],
+        }
+        _write_snapshot(root, "rank", "arena", old["id"], old)
+        _write_snapshot(root, "rank", "arena", new["id"], new)
+        _write_snapshot(root, "open", "arena", blank["id"], blank)
+        _write_snapshot(root, "rank", "livebench", escaped["id"], escaped)
+        (root / "history" / "index.json").write_text("{}", encoding="utf-8")
+        previous = server.DATA
+        server.DATA = root / "boards.json"
+        server.reset_retired_cache()
+        try:
+            html, status = server.model_page(server.load(), "o4-mini-2025-04-16-high")
+            assert status == 200
+            assert_no_source_links(html)
+            assert "已不在当前榜单" in html
+            assert "不是现在的名次" in html
+            assert "不另补一个当前排名" in html
+            assert "noindex,follow" in html
+            assert 'href="/models"' in html
+            assert 'href="/rank/arena"' in html
+            assert "1333.3" in html
+            assert "当时名次" in html
+            assert ">7<" in html
+            assert "1401.2" not in html
+            assert "9999.9" not in html
+            assert "arena.ai" not in html
+            assert "seqandchem" not in body(html).lower()
+
+            blank_html, status = server.model_page(server.load(), "retired-no-rank")
+            assert status == 200
+            assert "retired-no-rank" in blank_html
+            assert "—" in blank_html
+            assert "8888" not in blank_html
+            assert "不另补一个当前排名" in blank_html
+
+            escaped_html, status = server.model_page(server.load(), server.model_slug("样例<旧>"))
+            assert status == 200
+            visible = body(escaped_html)
+            assert "样例<旧>" not in visible
+            assert "样例&lt;旧&gt;" in visible
+            assert "61.5" in visible
+
+            unknown, status = server.model_page(server.load(), "not-a-real-model-zz")
+            assert status == 404
+            assert "没有这个名字" in unknown
+            assert "当时名次" not in unknown
+            assert "noindex" in unknown
+
+            live, status = server.model_page(server.load(), "样例甲")
+            assert status == 200
+            assert "已不在当前榜单" not in live
+            assert "1500.0" in live
+
+            xml = server.sitemap_xml(server.load()).decode()
+            assert "/model/o4-mini-2025-04-16-high" not in xml
+            assert "/model/not-a-real-model-zz" not in xml
+
+            req = type("Req", (), {"path": "/model/O4-Mini-2025-04-16-High"})()
+            status, _ctype, _raw, headers = server.Handler._build(req)
+            assert status == 301
+            assert dict(headers)["Location"] == "/model/o4-mini-2025-04-16-high"
+
+            req = type("Req", (), {"path": "/model/not-a-real-model-zz"})()
+            status, _ctype, raw, _headers = server.Handler._build(req)
+            assert status == 404
+            assert "没有这个名字" in raw.decode()
+
+            req = type("Req", (), {"path": "/this-is-not-a-ranking-page"})()
+            status, _ctype, raw, _headers = server.Handler._build(req)
+            assert status == 404
+            assert "没有这个地址" in raw.decode()
+            assert "当时名次" not in raw.decode()
+
+            req = type("Req", (), {"path": "/model/o4-mini-2025-04-16-high/extra"})()
+            status, _ctype, raw, _headers = server.Handler._build(req)
+            assert status == 404
+            assert "没有这个地址" in raw.decode()
+        finally:
+            server.DATA = previous
+            server.reset_retired_cache()
 
 
 def test_unknown_board_does_not_invent_a_top_score():
