@@ -200,6 +200,18 @@ def test_video_arena_rows_keep_source_rank():
     assert len(sync.format_arena(many, False, limit=sync.VIDEO_ROW_LIMIT)[0]) == 45
 
 
+def test_arena_video_configs_are_the_published_overall_boards():
+    by_key = {item["key"]: item for item in sync.ARENA_VIDEO_BOARDS}
+    assert list(by_key) == ["arena", "image-to-video", "video-edit"]
+    assert by_key["arena"]["config"] == "text_to_video"
+    assert by_key["image-to-video"]["config"] == "image_to_video"
+    assert by_key["video-edit"]["config"] == "video_edit"
+    for item in sync.ARENA_VIDEO_BOARDS:
+        assert "http" not in item["about"]
+        assert item["title"].startswith("LMSYS Chatbot Arena · ")
+        assert item["source_url"].startswith("https://")
+
+
 def test_unchanged_video_ranks_do_not_write_a_snapshot():
     cols = VIDEO_COLS
     base = ["1", "样例视频", "lab", "Proprietary", "1500.0", "20", "2026-11-30"]

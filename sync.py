@@ -291,6 +291,48 @@ def load_video_arena_rows():
     return load_arena_config("text_to_video", "没有读到 Arena 文生视频 overall 行")
 
 
+# Public video arenas in the same dataset. "arena" keeps the existing text-to-video URL.
+ARENA_VIDEO_BOARDS = (
+    {
+        "key": "arena",
+        "config": "text_to_video",
+        "cache": "arena-video",
+        "title": "LMSYS Chatbot Arena · 文生视频",
+        "source_url": "https://arena.ai/leaderboard/video/text-to-video",
+        "about": "加州大学伯克利分校等机构发起的 Arena 文生视频盲测。匿名对比两段由文字生成的视频，用人类投票打出 Arena 分数。",
+        "empty": "没有读到 Arena 文生视频 overall 行",
+    },
+    {
+        "key": "image-to-video",
+        "config": "image_to_video",
+        "cache": "arena-image-to-video",
+        "title": "LMSYS Chatbot Arena · 图生视频",
+        "source_url": "https://arena.ai/leaderboard/video/image-to-video",
+        "about": "加州大学伯克利分校等机构发起的 Arena 图生视频盲测。匿名对比两段由图片生成的视频，用人类投票打出 Arena 分数。",
+        "empty": "没有读到 Arena 图生视频 overall 行",
+    },
+    {
+        "key": "video-edit",
+        "config": "video_edit",
+        "cache": "arena-video-edit",
+        "title": "LMSYS Chatbot Arena · 视频编辑",
+        "source_url": "https://arena.ai/leaderboard/video/video-edit",
+        "about": "加州大学伯克利分校等机构发起的 Arena 视频编辑盲测。匿名对比两段编辑后的视频，用人类投票打出 Arena 分数。",
+        "empty": "没有读到 Arena 视频编辑 overall 行",
+    },
+)
+ARENA_VIDEO_COLUMNS = ["排名", "模型", "机构", "许可", "Arena 分数", "票数", "榜单日期"]
+
+
+def fetch_arena_video(config, empty_error, cache=None, cache_key=""):
+    def load():
+        return load_arena_config(config, empty_error)
+
+    key = cache_key or config
+    src = cache.once(key, load) if cache is not None else load()
+    return format_arena(src, False, limit=VIDEO_ROW_LIMIT)
+
+
 def format_arena(rows_src, open_only, limit=40):
     selected = list(rows_src)
     if open_only:
@@ -321,8 +363,23 @@ def fetch_arena(open_only, cache=None):
 
 
 def fetch_video_arena(cache=None):
-    src = cache.once("arena-video", load_video_arena_rows) if cache is not None else load_video_arena_rows()
-    return format_arena(src, False, limit=VIDEO_ROW_LIMIT)
+    return fetch_arena_video(
+        "text_to_video",
+        "没有读到 Arena 文生视频 overall 行",
+        cache,
+        "arena-video",
+    )
+
+
+def _arena_video_fetcher(spec, cache):
+    config = spec["config"]
+    empty = spec["empty"]
+    cache_key = spec["cache"]
+
+    def fetch():
+        return fetch_arena_video(config, empty, cache, cache_key)
+
+    return fetch
 
 
 def load_hf_rows():
@@ -919,10 +976,6 @@ def run():
          "跟踪前沿模型在数学和科学推理上的能力上限。分数来自官方 eci_scores.csv。",
          ["排名", "模型", "机构", "ECI", "区间下限", "区间上限", "发布日期", "可获得性"],
          lambda: (fetch_epoch(), "")),
-        ("video", "arena", "LMSYS Chatbot Arena · 文生视频", "https://arena.ai/leaderboard/video/text-to-video",
-         "加州大学伯克利分校等机构发起的 Arena 文生视频盲测。匿名对比两段生成视频，用人类投票打出 Arena 分数。",
-         ["排名", "模型", "机构", "许可", "Arena 分数", "票数", "榜单日期"],
-         lambda: fetch_video_arena(cache)),
         ("open", "artificial-analysis", "Artificial Analysis · Open Weights", "https://artificialanalysis.ai/leaderboards/models",
          "同一个 Artificial Analysis 网站。这一页只保留页面数据里 isOpenWeights 为真的模型。",
          ["排名", "模型", "机构", "权重", "智力指数", "输出速度 tok/s", "输出价格 $/1M"],
@@ -951,6 +1004,19 @@ def run():
          "同一个 Hugging Face 榜单网站。社区把这份自动评测当作开源基座和微调模型的存档。",
          ["排名", "模型", "平均分", "IFEval", "BBH", "MATH Lvl 5", "GPQA", "MMLU-PRO", "许可", "参数量 B"],
          lambda: (fetch_hf(cache), "")),
+    ]
+    insert_at = next(i for i, item in enumerate(builders) if item[0] == "open")
+    builders[insert_at:insert_at] = [
+        (
+            "video",
+            spec["key"],
+            spec["title"],
+            spec["source_url"],
+            spec["about"],
+            list(ARENA_VIDEO_COLUMNS),
+            _arena_video_fetcher(spec, cache),
+        )
+        for spec in ARENA_VIDEO_BOARDS
     ]
     abouts = { (p, k): a for p, k, _t, _u, a, _c, _fn in builders }
     titles = { (p, k): t for p, k, t, _u, _a, _c, _fn in builders }

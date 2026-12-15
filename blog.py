@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from common import SITE, acquire_lock, model_slug, submit_indexnow
+from editorial import VIDEO_BOARD_ORDER
 
 DATA = Path("/var/lib/llm-rank/boards.json")
 POSTS = DATA.parent / "posts"
@@ -55,6 +56,47 @@ def as_of(board):
     return board.get("rows_at") or board.get("fetched_at") or ""
 
 
+def cell_named(row, board, column):
+    cols = list((board or {}).get("columns") or [])
+    if column not in cols:
+        return None
+    index = cols.index(column)
+    if index >= len(row):
+        return None
+    return row[index]
+
+
+def video_paragraph(board, label):
+    """One paragraph from a video board already on disk. Empty when it has no names."""
+    if not board:
+        return ""
+    named = []
+    for row in tops(board, 3):
+        if str(model_name(row, board)).strip():
+            named.append(row)
+    if not named:
+        return ""
+    title = str(board.get("title") or label)
+    linked = link_board(board.get("page") or "video", board.get("key") or "", title)
+    who = "、".join(link_model(model_name(row, board)) for row in named)
+    scores = [cell_named(row, board, "Arena 分数") for row in named]
+    have_scores = all(score not in (None, "") for score in scores)
+    kind = html.escape(label)
+    note = "这是人类匿名对比视频后的分数，只在这一张表里比，不能和聊天盲测的分数换算。"
+    if have_scores and len(named) >= 3:
+        shown = "、".join(html.escape(str(score)) for score in scores)
+        return f"{kind}的 {linked} 前三是 {who}。Arena 分数分别是 {shown}。{note}"
+    if have_scores and len(named) == 1:
+        return (
+            f"{kind}的 {linked} 目前站上能读到的最前面是 {who}，"
+            f"Arena 分数 {html.escape(str(scores[0]))}。{note}"
+        )
+    if have_scores:
+        shown = "、".join(html.escape(str(score)) for score in scores)
+        return f"{kind}的 {linked} 目前站上能读到的最前面是 {who}。Arena 分数分别是 {shown}。{note}"
+    return f"{kind}的 {linked} 目前站上能读到的最前面是 {who}。这张表没有可读的 Arena 分数，这里不补分数。"
+
+
 def write_post():
     data = json.loads(DATA.read_text(encoding="utf-8"))
     now = datetime.now(SH)
@@ -84,14 +126,19 @@ def write_post():
         return "、".join(link_model(model_name(row, board)) for row in rows)
 
     stale = []
-    for label, board in (
+    stale_boards = [
         ("Arena 总榜", arena),
         ("Artificial Analysis", aa),
         ("LiveBench", live),
         ("Epoch 能力指数", epoch),
         ("Artificial Analysis 开源榜", open_aa),
         ("Arena 开源榜", open_arena),
-    ):
+    ]
+    for key, label in VIDEO_BOARD_ORDER:
+        video_board = boards.get(("video", key)) or {}
+        if video_board:
+            stale_boards.append((f"Arena {label}", video_board))
+    for label, board in stale_boards:
         if board.get("kept_previous"):
             when = as_of(board) or "上一份有效数据"
             stale.append(f"{label}的名次截至 {html.escape(str(when))}")
@@ -192,6 +239,11 @@ def write_post():
             extra = "这一页的名次是总榜原名次，空号是去掉的闭源模型。" if open_arena_top else ""
             paragraphs.append("开放权重里，" + "。".join(bits) + "。" + extra)
 
+    for key, label in VIDEO_BOARD_ORDER:
+        paragraph = video_paragraph(boards.get(("video", key)) or {}, label)
+        if paragraph:
+            paragraphs.append(paragraph)
+
     if len(paragraphs) < 2:
         print("skip: not enough rankings on disk to write a column", flush=True)
         return
@@ -224,6 +276,15 @@ def write_post():
         summary_bits.append(f"开放权重智力指数最靠前的是 {model_name(open_aa_top[0], open_aa)}")
     elif open_arena_top:
         summary_bits.append(f"Arena 开源榜最靠前的是 {model_name(open_arena_top[0], open_arena)}")
+    video_summary = []
+    for key, label in VIDEO_BOARD_ORDER:
+        video_board = boards.get(("video", key)) or {}
+        video_top = tops(video_board, 1)
+        if not video_top or not str(model_name(video_top[0], video_board)).strip():
+            continue
+        video_summary.append(f"{label}最靠前的是 {model_name(video_top[0], video_board)}")
+    if video_summary:
+        summary_bits.append("，".join(video_summary))
     summary = "。".join(summary_bits) + "。" if summary_bits else "根据站上已有名次整理本周靠前的模型。"
 
     post = {

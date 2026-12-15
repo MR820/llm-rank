@@ -36,6 +36,8 @@ from editorial import (
     home_prose,
     model_description,
     model_prose,
+    retired_model_description,
+    retired_model_prose,
     models_description,
     models_letter_description,
     models_letter_prose,
@@ -130,7 +132,7 @@ def listen_settings(env=None):
     return host, port, enable_tls, cert, key
 
 SITE = "https://rank.seqandchem.com"
-BLURB = "对照多份公开榜的大模型排名、开源模型排名和文生视频排名，不另算综合名次。每天 12:00（上海）同步，名次变化才记历史快照。"
+BLURB = "对照多份公开榜的大模型排名、开源模型排名和视频生成排名，不另算综合名次。每天 12:00（上海）同步，名次变化才记历史快照。"
 PAGES = {
     "rank": "模型排名",
     "open": "开源模型排名",
@@ -380,7 +382,7 @@ def page(title, body, current="", description="", path="/", document_title="", c
 <meta property="og:image" content="{escape(image)}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="{escape(BRAND + '：大模型排名、开源模型排名与文生视频')}">
+<meta property="og:image:alt" content="{escape(BRAND + '：大模型排名、开源模型排名与视频生成')}">
 {published_html}
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="{escape(full_title)}">
@@ -507,7 +509,7 @@ def home(data):
             "@context": "https://schema.org",
             "@type": "WebSite",
             "name": BRAND,
-            "alternateName": ["大模型排名", "开源模型排名", "文生视频排名"],
+            "alternateName": ["大模型排名", "开源模型排名", "视频生成排名"],
             "url": SITE,
             "inLanguage": "zh-CN",
             "description": desc,
@@ -1066,9 +1068,220 @@ def models_bucket_page(data, token):
     ), 200
 
 
+_HISTORY_PAGE_RE = re.compile(r"^(rank|open|video)$")
+_HISTORY_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,48}$")
+_SNAPSHOT_ID_RE = re.compile(r"^\d{8}T\d{6}$")
+_MODEL_SLUG_RE = re.compile(r"^[0-9a-z\u4e00-\u9fff.+_-]{1,96}$")
+_RETIRED = {"stamp": None, "rows": {}}
+
+
+def reset_retired_cache():
+    _RETIRED["stamp"] = None
+    _RETIRED["rows"] = {}
+
+
+def _history_root():
+    return DATA.parent / "history"
+
+
+def _newer_sighting(at, sid, prev):
+    if not prev:
+        return True
+    prev_at = prev.get("at") or ""
+    prev_sid = prev.get("snapshot") or ""
+    if at != prev_at:
+        return at > prev_at
+    return sid > prev_sid
+
+
+def _absorb_snapshot(found, body, page, key, sid):
+    cols = body.get("columns") or []
+    if not isinstance(cols, list) or "模型" not in cols:
+        return
+    name_at = cols.index("模型")
+    rank_at = next((i for i, col in enumerate(cols) if col in ("排名", "总榜名次")), None)
+    score_at = score_index(cols)
+    at = str(body.get("at") or "")
+    title = str(body.get("title") or "")
+    rows = body.get("rows") or []
+    if not isinstance(rows, list):
+        return
+    for row in rows:
+        if not isinstance(row, list) or name_at >= len(row):
+            continue
+        name = str(row[name_at]).strip()
+        if not name:
+            continue
+        slug = model_slug(name)
+        if not _MODEL_SLUG_RE.fullmatch(slug):
+            continue
+        rank = ""
+        if rank_at is not None and rank_at < len(row):
+            rank = str(row[rank_at]).strip()
+        score = ""
+        score_label = ""
+        if score_at is not None and score_at < len(row):
+            score = str(row[score_at]).strip()
+            score_label = str(cols[score_at])
+        rec = found.setdefault(slug, {"name": "", "name_at": "", "name_sid": "", "boards": {}})
+        if _newer_sighting(at, sid, {"at": rec.get("name_at") or "", "snapshot": rec.get("name_sid") or ""}):
+            rec["name"] = name
+            rec["name_at"] = at
+            rec["name_sid"] = sid
+        board_key = (page, key)
+        sighting = {
+            "page": page,
+            "key": key,
+            "title": title,
+            "at": at,
+            "snapshot": sid,
+            "rank": rank,
+            "score": score,
+            "score_label": score_label,
+        }
+        if _newer_sighting(at, sid, rec["boards"].get(board_key)):
+            rec["boards"][board_key] = sighting
+
+
+def _scan_retired(root):
+    found = {}
+    try:
+        page_dirs = list(root.iterdir())
+    except OSError:
+        return found
+    for page_dir in page_dirs:
+        if not page_dir.is_dir() or not _HISTORY_PAGE_RE.fullmatch(page_dir.name):
+            continue
+        page = page_dir.name
+        try:
+            key_dirs = list(page_dir.iterdir())
+        except OSError:
+            continue
+        for key_dir in key_dirs:
+            if not key_dir.is_dir() or not _HISTORY_KEY_RE.fullmatch(key_dir.name):
+                continue
+            key = key_dir.name
+            try:
+                paths = list(key_dir.glob("*.json"))
+            except OSError:
+                continue
+            for path in paths:
+                sid = path.stem
+                if not _SNAPSHOT_ID_RE.fullmatch(sid):
+                    continue
+                try:
+                    body = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError, UnicodeError):
+                    continue
+                if not isinstance(body, dict):
+                    continue
+                _absorb_snapshot(found, body, page, key, sid)
+    return found
+
+
+def retired_index():
+    """Slug -> last stored sighting per board. Built from snapshot files, not guessed."""
+    root = _history_root()
+    index_path = root / "index.json"
+    try:
+        stat = index_path.stat()
+        stamp = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        stamp = None
+    if stamp is not None and _RETIRED["stamp"] == stamp:
+        return _RETIRED["rows"]
+    rows = _scan_retired(root) if root.is_dir() else {}
+    if stamp is not None:
+        _RETIRED["stamp"] = stamp
+        _RETIRED["rows"] = rows
+    return rows
+
+
+def retired_appearance(slug):
+    text = str(slug or "")
+    if not _MODEL_SLUG_RE.fullmatch(text):
+        return None
+    rec = retired_index().get(text)
+    if not rec or not rec.get("boards"):
+        return None
+    return rec
+
+
+def retired_model_page(data, slug, rec):
+    name = rec["name"]
+    page_order = {key: i for i, key in enumerate(PAGES)}
+    appearances = sorted(
+        rec["boards"].values(),
+        key=lambda item: (page_order.get(item["page"], 9), item["key"]),
+    )
+    current = {(b.get("page"), b.get("key")) for b in data.get("boards") or []}
+    rows = []
+    for item in appearances:
+        label = PAGES.get(item["page"], item["page"])
+        title = item.get("title") or item["key"]
+        if (item["page"], item["key"]) in current:
+            title_html = (
+                f'<a href="/{escape(item["page"])}/{escape(item["key"])}">{escape(title)}</a>'
+            )
+        elif item["page"] in PAGES:
+            title_html = f'<a href="/{escape(item["page"])}">{escape(title)}</a>'
+        else:
+            title_html = escape(title)
+        rank = item.get("rank") or ""
+        rank_html = escape(rank) if rank else "—"
+        score = item.get("score") or ""
+        score_label = item.get("score_label") or ""
+        if score and score_label:
+            score_html = f"{escape(score_label)} {escape(score)}"
+        elif score:
+            score_html = escape(score)
+        else:
+            score_html = "—"
+        when = escape(display_time(item.get("at") or "")) or "—"
+        rows.append(
+            "<tr>"
+            f"<td>{escape(label)}</td>"
+            f"<td>{title_html}</td>"
+            f"<td>{when}</td>"
+            f"<td class='num'>{rank_html}</td>"
+            f"<td class='num'>{score_html}</td>"
+            "</tr>"
+        )
+    desc = retired_model_description(name)
+    bucket = model_bucket(name)
+    body = f"""
+{retired_model_prose(name, len(appearances))}
+<div class="table-wrap"><table>
+<thead><tr><th>栏目</th><th>榜单</th><th>快照时间</th><th class="num">当时名次</th><th class="num">当时主分</th></tr></thead>
+<tbody>{''.join(rows)}</tbody>
+</table></div>
+<p class="muted"><a href="{escape(bucket_href(bucket))}">{escape(models_letter_title(bucket))}</a> · <a href="/models">全部模型</a></p>
+"""
+    return page(
+        f"{name} 已不在当前榜单",
+        body,
+        current="models",
+        description=desc,
+        path=f"/model/{slug}",
+        crumbs=[("/", "首页"), ("/models", "按模型查看"), (f"/model/{slug}", name)],
+        robots="noindex,follow",
+        ld={
+            "@context": "https://schema.org",
+            "@type": "WebPage",
+            "name": f"{name} 已不在当前榜单",
+            "url": SITE + f"/model/{slug}",
+            "inLanguage": "zh-CN",
+            "description": desc,
+        },
+    )
+
+
 def model_page(data, slug):
     rec, aliased = resolve_model(data, slug)
     if not rec:
+        retired = retired_appearance(slug)
+        if retired:
+            return retired_model_page(data, slug, retired), 200
         return page(
             "没有这个模型",
             "<p>当前榜单里没有这个名字。</p>",
@@ -1633,6 +1846,13 @@ class Handler(BaseHTTPRequestHandler):
                 if rec and aliased:
                     loc = "/model/" + urllib.parse.quote(rec["slug"])
                     return 301, "text/plain; charset=utf-8", b"moved\n", (("Location", loc),)
+                folded = model_slug(want)
+                if folded != want and folded != "model":
+                    folded_rec, _folded_alias = resolve_model(data, folded)
+                    if folded_rec or retired_appearance(folded):
+                        target = folded_rec["slug"] if folded_rec else folded
+                        loc = "/model/" + urllib.parse.quote(target)
+                        return 301, "text/plain; charset=utf-8", b"moved\n", (("Location", loc),)
                 html, status = model_page(data, want)
             elif len(parts) == 2 and parts[0] in PAGES:
                 snap = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("snap", [""])[0]
