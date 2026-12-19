@@ -14,6 +14,12 @@ The homepage ``最近同步`` time and each board page ``记录时间`` must be
 timezone-aware and younger than 36 hours. A page that renders HTTP 200 while
 the noon sync is stale is still a failure. The stamp may be the raw ISO text
 after the marker, or the ``datetime`` attribute of a following ``<time>``.
+
+When ``UPTIME_PROBE_KEY`` is non-empty after stripping surrounding
+whitespace, every probe request to a target URL includes
+``X-Uptime-Probe-Key``. That header is not attached to Feishu webhook or
+app calls, and a redirect to a different host drops it. The value is never
+printed.
 """
 
 from __future__ import annotations
@@ -38,6 +44,12 @@ from datetime import datetime, timedelta, timezone
 # It is not a browser User-Agent.
 MONITOR_USER_AGENT = "llm-rank-Uptime/1.0 (GitHub Actions secondary uptime probe)"
 
+# Cloudflare WAF skip rule for "I'm Under Attack". Attached only to target-site
+# probe requests, and only when UPTIME_PROBE_KEY is non-empty. Never send this
+# to Feishu or any other host, and never print the value.
+PROBE_KEY_HEADER = "X-Uptime-Probe-Key"
+_PROBE_KEY_ERROR = "UPTIME_PROBE_KEY is not a valid HTTP header value"
+
 # Feishu app IM endpoints used when the custom-bot webhook is unset.
 # These are API hosts, not credentials. Tests pass their own URLs.
 FEISHU_TOKEN_URL = "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal"
@@ -60,6 +72,59 @@ def _probe_headers(accept: str, extra: dict[str, str] | None = None) -> dict[str
     return headers
 
 
+def configured_probe_key() -> str:
+    """Probe key from the environment, with surrounding whitespace removed."""
+    return os.environ.get("UPTIME_PROBE_KEY", "").strip()
+
+
+def _probe_key_usable(key: str) -> bool:
+    """True when the key can be an HTTP header value without injection."""
+    if any(ch in key for ch in "\r\n\x00"):
+        return False
+    try:
+        key.encode("latin-1")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _host_of(url: str) -> str:
+    return (urllib.parse.urlsplit(url).hostname or "").lower()
+
+
+def _drop_probe_key(request: urllib.request.Request) -> None:
+    for store in (request.headers, request.unredirected_hdrs):
+        for name in list(store):
+            if name.lower() == PROBE_KEY_HEADER.lower():
+                del store[name]
+
+
+def _attach_probe_key(request: urllib.request.Request) -> None:
+    key = configured_probe_key()
+    if not key:
+        return
+    if not _probe_key_usable(key):
+        raise ProbeKeyError(_PROBE_KEY_ERROR)
+    request.add_header(PROBE_KEY_HEADER, key)
+
+
+class ProbeKeyError(Exception):
+    """``UPTIME_PROBE_KEY`` cannot be sent. The message never includes the value."""
+
+
+class _ProbeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Keep the probe key on the target host and drop it for any other host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and _host_of(req.full_url) != _host_of(redirected.full_url):
+            _drop_probe_key(redirected)
+        return redirected
+
+
+_OPENER = urllib.request.build_opener(_ProbeRedirectHandler)
+
+
 def feishu_sign(timestamp: str, secret: str) -> str:
     """Feishu custom-bot signature: HMAC-SHA256 of an empty message.
 
@@ -70,15 +135,48 @@ def feishu_sign(timestamp: str, secret: str) -> str:
     return base64.b64encode(digest).decode("ascii")
 
 
-def _request(url: str, data: bytes | None, headers: dict[str, str], timeout: float):
-    request = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
+def _request(
+    url: str,
+    data: bytes | None,
+    headers: dict[str, str],
+    timeout: float,
+    *,
+    site_probe: bool = False,
+):
+    request = urllib.request.Request(
+        url,
+        data=data,
+        headers=headers,
+        method="POST" if data is not None else "GET",
+    )
+    # Only target-site probes opt in. Feishu webhook and app calls stay on the
+    # default so the probe key cannot ride along to a third party.
+    attached = False
+    if site_probe:
+        _attach_probe_key(request)
+        attached = True
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _OPENER.open(request, timeout=timeout) as response:
             body = response.read()
             return response.status, body
     except urllib.error.HTTPError as exc:
         body = exc.read()
         return exc.code, body
+    except (ValueError, UnicodeEncodeError) as exc:
+        # Header encoding errors quote the value. Replace those with a fixed
+        # message so the probe key cannot appear in a traceback.
+        key = configured_probe_key() if attached else ""
+        leaked = bool(key) and key in str(exc)
+        obj = getattr(exc, "object", None)
+        if key and isinstance(obj, str) and key in obj:
+            leaked = True
+        if leaked:
+            raise ProbeKeyError(_PROBE_KEY_ERROR) from None
+        raise
+
+
+def _probe(url: str, accept: str, timeout: float):
+    return _request(url, None, _probe_headers(accept), timeout, site_probe=True)
 
 
 def _path_of(url: str) -> str:
@@ -161,13 +259,18 @@ def run_checks(
 ) -> list[str]:
     errors: list[str] = []
     current = now or datetime.now(timezone.utc)
+    if not _probe_key_usable(configured_probe_key()):
+        return [_PROBE_KEY_ERROR]
 
     for url in pages:
         name = f"page {_path_of(url)}"
         try:
-            status, _body = _request(url, None, _probe_headers("text/html"), timeout)
+            status, _body = _probe(url, "text/html", timeout)
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             errors.append(f"{name}: {exc.__class__.__name__}")
+            continue
+        except ProbeKeyError:
+            errors.append(_PROBE_KEY_ERROR)
             continue
         if status != 200:
             errors.append(f"{name} HTTP {status}")
@@ -177,9 +280,12 @@ def run_checks(
     for url in health_urls:
         name = f"health {_path_of(url)}"
         try:
-            status, body = _request(url, None, _probe_headers("text/plain"), timeout)
+            status, body = _probe(url, "text/plain", timeout)
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             errors.append(f"{name}: {exc.__class__.__name__}")
+            continue
+        except ProbeKeyError:
+            errors.append(_PROBE_KEY_ERROR)
             continue
         error = health_error(name, status, body)
         if error:
@@ -188,9 +294,11 @@ def run_checks(
             print(f"{name} {status}")
 
     try:
-        status, body = _request(home, None, _probe_headers("text/html"), timeout)
+        status, body = _probe(home, "text/html", timeout)
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         errors.append(f"homepage last-sync: {exc.__class__.__name__}")
+    except ProbeKeyError:
+        errors.append(f"homepage last-sync: {_PROBE_KEY_ERROR}")
     else:
         if status != 200:
             errors.append(f"homepage last-sync HTTP {status}")
@@ -205,9 +313,12 @@ def run_checks(
     for url in boards:
         name = f"board {_path_of(url)} record time"
         try:
-            status, body = _request(url, None, _probe_headers("text/html"), timeout)
+            status, body = _probe(url, "text/html", timeout)
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             errors.append(f"{name}: {exc.__class__.__name__}")
+            continue
+        except ProbeKeyError:
+            errors.append(f"{name}: {_PROBE_KEY_ERROR}")
             continue
         if status != 200:
             errors.append(f"{name} HTTP {status}")
@@ -413,4 +524,7 @@ if __name__ == "__main__":
         sys.exit(main())
     except urllib.error.URLError as exc:
         print(f"notify request failed: {exc.__class__.__name__}", file=sys.stderr)
+        sys.exit(1)
+    except ProbeKeyError as exc:
+        print(str(exc), file=sys.stderr)
         sys.exit(1)
