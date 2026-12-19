@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import threading
+import urllib.error
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,8 +26,8 @@ UPTIME = load_module()
 
 
 class ProbeServer:
-    def __init__(self, handler):
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    def __init__(self, handler, host="127.0.0.1"):
+        self.httpd = ThreadingHTTPServer((host, 0), handler)
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()
 
@@ -56,6 +57,11 @@ def page(sync_at, record_at, health="ok\n", status=200):
                 "path": self.path,
                 "ua": self.headers.get("User-Agent", ""),
                 "accept": self.headers.get("Accept", ""),
+                "probe_key": self.headers.get(UPTIME.PROBE_KEY_HEADER),
+                "probe_header_names": [
+                    name for name, _value in self.headers.items()
+                    if name.lower() == UPTIME.PROBE_KEY_HEADER.lower()
+                ],
             })
 
         def do_GET(self):
@@ -110,6 +116,7 @@ def run_cli(args, env=None):
         "FEISHU_APP_ID",
         "FEISHU_APP_SECRET",
         "FEISHU_OPEN_ID",
+        "UPTIME_PROBE_KEY",
     ):
         merged.pop(key, None)
     if env:
@@ -202,6 +209,11 @@ def test_workflow_is_best_effort_secondary():
     assert "hooks.feishu" not in text
     assert "--max-age-hours 36" in text
     assert "if: failure()" in text
+    check_step, _, after_check = text.partition("name: Check public pages and sync freshness")
+    check_body, _, after_notify = after_check.partition("name: Notify Feishu on failure")
+    assert "UPTIME_PROBE_KEY: ${{ secrets.UPTIME_PROBE_KEY }}" in check_body
+    notify_body, _, _ = after_notify.partition("name: Record best-effort context")
+    assert "UPTIME_PROBE_KEY" not in notify_body
 
 
 def test_worker_matches_probe_contract():
@@ -303,6 +315,8 @@ def test_successful_local_probe():
     for item in state["seen"]:
         assert item["ua"] == UPTIME.MONITOR_USER_AGENT
         assert not item["ua"].startswith("Python-urllib")
+        assert item["probe_key"] is None
+        assert item["probe_header_names"] == []
     accepts = {item["path"]: item["accept"] for item in state["seen"]}
     assert accepts["/"] == "text/html"
     assert accepts["/healthz"] == "text/plain"
@@ -565,6 +579,306 @@ def test_app_notify_when_webhook_unset_and_webhook_wins():
     assert "FEISHU_WEBHOOK is not configured" in partial.stdout
     assert "incomplete" in partial.stdout
     assert "app-id" not in partial.stdout + partial.stderr
+
+
+def test_probe_sends_header_when_key_set():
+    global state
+    state = {"seen": []}
+    secret = "uptime-probe-9f3c2a7b"
+    fresh = iso(timedelta(hours=-1))
+    server = ProbeServer(page(fresh, fresh))
+    try:
+        result = run_cli(
+            check_args(server.base),
+            env={"UPTIME_PROBE_KEY": f"  {secret} \n"},
+        )
+    finally:
+        server.close()
+    assert result.returncode == 0, result.stderr
+    assert "homepage last-sync fresh" in result.stdout
+    assert state["seen"]
+    for item in state["seen"]:
+        assert item["probe_key"] == secret
+        assert item["probe_header_names"] == [UPTIME.PROBE_KEY_HEADER]
+        assert item["ua"] == UPTIME.MONITOR_USER_AGENT
+    hidden = result.stdout + result.stderr
+    assert secret not in hidden
+    assert "UPTIME_PROBE_KEY" not in hidden
+
+
+def test_probe_omits_header_when_key_unset_or_blank():
+    global state
+    state = {"seen": []}
+    fresh = iso(timedelta(hours=-1))
+    server = ProbeServer(page(fresh, fresh))
+    try:
+        cases = []
+        for env in (None, {"UPTIME_PROBE_KEY": ""}, {"UPTIME_PROBE_KEY": " \t\r\n "}):
+            state["seen"].clear()
+            result = run_cli(check_args(server.base), env=env)
+            cases.append((result, list(state["seen"])))
+    finally:
+        server.close()
+    for result, seen in cases:
+        assert result.returncode == 0, result.stderr
+        assert seen
+        assert all(item["probe_key"] is None for item in seen)
+        assert all(item["probe_header_names"] == [] for item in seen)
+
+
+def test_probe_key_not_sent_to_alerts_or_leaked():
+    secret = "uptime-probe-9f3c2a7b"
+    posts = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length)
+            posts.append({
+                "path": self.path,
+                "body": raw.decode("utf-8"),
+                "probe_key": self.headers.get(UPTIME.PROBE_KEY_HEADER),
+                "names": [
+                    name for name, _value in self.headers.items()
+                    if name.lower() == UPTIME.PROBE_KEY_HEADER.lower()
+                ],
+            })
+            if self.path == "/token":
+                body = b'{"code":0,"tenant_access_token":"tenant-token"}'
+            else:
+                body = b'{"code":0,"StatusCode":0}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt, *args):
+            return
+
+    global state
+    state = {"seen": []}
+    fresh = iso(timedelta(hours=-1))
+    pages = ProbeServer(page(fresh, fresh))
+    hooks = ProbeServer(Handler)
+    env = {"UPTIME_PROBE_KEY": secret}
+    try:
+        webhook = run_cli(
+            ["notify", "--text", "site down", "--webhook", hooks.base + "/hook", "--timeout", "2"],
+            env={**env, "FEISHU_WEBHOOK_SECRET": "test-secret"},
+        )
+        webhook_posts = list(posts)
+        posts.clear()
+        app = run_cli(
+            [
+                "notify",
+                "--text",
+                "site down",
+                "--token-url",
+                hooks.base + "/token",
+                "--message-url",
+                hooks.base + "/message",
+                "--timeout",
+                "2",
+            ],
+            env={
+                **env,
+                "FEISHU_APP_ID": "app-id",
+                "FEISHU_APP_SECRET": "app-secret",
+                "FEISHU_OPEN_ID": "ou_test",
+            },
+        )
+        app_posts = list(posts)
+        blocked = run_cli(
+            check_args(pages.base, page=pages.base + "/blocked"),
+            env=env,
+        )
+        blocked_seen = list(state["seen"])
+        refused = run_cli(
+            check_args(
+                "http://127.0.0.1:1",
+                home="http://127.0.0.1:1/",
+                board="http://127.0.0.1:1/rank/arena",
+                health="http://127.0.0.1:1/healthz",
+                ready="http://127.0.0.1:1/readyz",
+                page="http://127.0.0.1:1/",
+            ),
+            env=env,
+        )
+        notify_refused = run_cli(
+            ["notify", "--text", "site down", "--webhook", "http://127.0.0.1:1/hook", "--timeout", "1"],
+            env=env,
+        )
+        state["seen"].clear()
+        invalid = run_cli(
+            check_args(pages.base),
+            env={"UPTIME_PROBE_KEY": secret + "\nmore"},
+        )
+        invalid_seen = list(state["seen"])
+        state["seen"].clear()
+        foreign = run_cli(
+            check_args(pages.base),
+            env={"UPTIME_PROBE_KEY": secret + "\u0100"},
+        )
+        foreign_seen = list(state["seen"])
+    finally:
+        pages.close()
+        hooks.close()
+
+    assert webhook.returncode == 0, webhook.stderr
+    assert len(webhook_posts) == 1
+    assert webhook_posts[0]["probe_key"] is None
+    assert webhook_posts[0]["names"] == []
+    assert secret not in webhook_posts[0]["body"]
+    assert secret not in webhook.stdout + webhook.stderr
+
+    assert app.returncode == 0, app.stderr
+    assert [item["path"] for item in app_posts] == ["/token", "/message"]
+    for item in app_posts:
+        assert item["probe_key"] is None
+        assert item["names"] == []
+        assert secret not in item["body"]
+    assert secret not in app.stdout + app.stderr
+    assert "app-secret" not in app.stdout + app.stderr
+
+    assert blocked.returncode == 1
+    assert "HTTP 403" in blocked.stderr
+    assert secret not in blocked.stdout + blocked.stderr
+    blocked_hits = [item for item in blocked_seen if item["path"] == "/blocked"]
+    assert blocked_hits
+    assert all(item["probe_key"] == secret for item in blocked_seen)
+
+    assert refused.returncode == 1
+    assert "URLError" in refused.stderr
+    assert secret not in refused.stdout + refused.stderr
+    assert notify_refused.returncode == 1
+    assert secret not in notify_refused.stdout + notify_refused.stderr
+
+    assert invalid.returncode == 1
+    assert invalid_seen == []
+    assert secret not in invalid.stdout + invalid.stderr
+    assert "not a valid HTTP header value" in invalid.stderr
+    assert foreign.returncode == 1
+    assert foreign_seen == []
+    assert secret not in foreign.stdout + foreign.stderr
+    assert "\u0100" not in foreign.stdout + foreign.stderr
+
+
+def test_probe_errors_omit_exception_text():
+    secret = "uptime-probe-9f3c2a7b"
+    previous = os.environ.get("UPTIME_PROBE_KEY")
+    os.environ["UPTIME_PROBE_KEY"] = secret
+    original = UPTIME._probe
+
+    def explode(url, accept, timeout):
+        raise urllib.error.URLError(secret)
+
+    UPTIME._probe = explode
+    try:
+        errors = UPTIME.run_checks(
+            ["http://probe.example/"],
+            ["http://probe.example/healthz"],
+            "http://probe.example/",
+            ["http://probe.example/board"],
+            1,
+        )
+    finally:
+        UPTIME._probe = original
+        if previous is None:
+            os.environ.pop("UPTIME_PROBE_KEY", None)
+        else:
+            os.environ["UPTIME_PROBE_KEY"] = previous
+    rendered = "\n".join(errors)
+    assert secret not in rendered
+    assert "URLError" in rendered
+
+
+def test_probe_key_stays_on_target_host_only():
+    secret = "uptime-probe-9f3c2a7b"
+    foreign_seen = []
+
+    class Foreign(BaseHTTPRequestHandler):
+        def do_GET(self):
+            foreign_seen.append({
+                "path": self.path,
+                "probe_key": self.headers.get(UPTIME.PROBE_KEY_HEADER),
+                "names": [
+                    name for name, _value in self.headers.items()
+                    if name.lower() == UPTIME.PROBE_KEY_HEADER.lower()
+                ],
+            })
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt, *args):
+            return
+
+    local_seen = []
+
+    class Local(BaseHTTPRequestHandler):
+        def do_GET(self):
+            local_seen.append({
+                "path": self.path,
+                "probe_key": self.headers.get(UPTIME.PROBE_KEY_HEADER),
+            })
+            if self.path == "/offsite":
+                self.send_response(302)
+                self.send_header("Location", foreign_base + "/landed")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if self.path == "/onsite":
+                self.send_response(302)
+                self.send_header("Location", "/landed")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt, *args):
+            return
+
+    foreign = ProbeServer(Foreign, host="127.0.0.2")
+    foreign_base = f"http://127.0.0.2:{foreign.httpd.server_address[1]}"
+    local = ProbeServer(Local)
+    previous = os.environ.get("UPTIME_PROBE_KEY")
+    os.environ["UPTIME_PROBE_KEY"] = f"  {secret}  "
+    try:
+        on_status, _on_body = UPTIME._request(
+            local.base + "/onsite",
+            None,
+            UPTIME._probe_headers("text/plain"),
+            2,
+            site_probe=True,
+        )
+        off_status, _off_body = UPTIME._request(
+            local.base + "/offsite",
+            None,
+            UPTIME._probe_headers("text/plain"),
+            2,
+            site_probe=True,
+        )
+    finally:
+        if previous is None:
+            os.environ.pop("UPTIME_PROBE_KEY", None)
+        else:
+            os.environ["UPTIME_PROBE_KEY"] = previous
+        local.close()
+        foreign.close()
+
+    assert on_status == 200
+    assert off_status == 200
+    assert [item["path"] for item in local_seen] == ["/onsite", "/landed", "/offsite"]
+    assert all(item["probe_key"] == secret for item in local_seen)
+    assert foreign_seen == [{"path": "/landed", "probe_key": None, "names": []}]
 
 
 def test_repo_has_no_secret_material():

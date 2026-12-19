@@ -29,6 +29,9 @@ jobs:
           persist-credentials: false
 
       - name: Check public pages and sync freshness
+        env:
+          # Cloudflare WAF skip rule bypasses "I'm Under Attack" when this header is present.
+          UPTIME_PROBE_KEY: ${{ secrets.UPTIME_PROBE_KEY }}
         run: |
           set -euo pipefail
           python3 deploy/external_uptime.py check \
