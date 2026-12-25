@@ -6,22 +6,39 @@ import re
 from html import escape
 
 from common import column_time, humanize_stamps, machine_datetime, model_slug, score_index
-from editorial import VIDEO_BOARD_ORDER
+from editorial import CODING_BOARD_ORDER, IMAGE_BOARD_ORDER, VIDEO_BOARD_ORDER
 
 VIDEO_NOTE = "这是人类匿名对比视频后的分数，只在各自那张表里比，不能和聊天盲测的分数换算。"
 LEGACY_VIDEO_NOTE = "这是人类匿名对比视频后的分数，只在这一张表里比，不能和聊天盲测的分数换算。"
 CHAT_NOTE = "各榜分数刻度不同，只在各自的表里比，不能互相换算。"
 OPEN_NOTE = "开源页只留开放权重。Arena 开源页的名次是总榜原号，空号是去掉的闭源模型。"
+CODING_NOTE = "编程与 Agent 的分数只在各自那张表里比，不能和聊天盲测的分数换算。"
+IMAGE_NOTE = "生图与修图的分数只在各自那张表里比，不能和聊天盲测或视频生成的分数换算。"
 
 PAGE_SECTION = {
     "rank": ("chat", "综合对话与能力指数"),
     "open": ("open", "开放权重"),
     "video": ("video", "视频生成"),
+    "coding": ("coding", "编程与 Agent"),
+    "image": ("image", "生图与修图"),
 }
-SECTION_ORDER = ("chat", "open", "video")
+SECTION_ORDER = ("chat", "open", "video", "coding", "image")
 PAGE_HEADING = {
-    "coding": "编程",
-    "image": "图像",
+    "coding": "编程与 Agent",
+    "image": "生图与修图",
+}
+
+CODING_SCORE = {
+    "webdev": "Arena 分数",
+    "agent": "Agent 分数",
+    "artificial-analysis": "编程智能体指数",
+    "terminal-bench": "解决率 %",
+}
+IMAGE_SCORE = {
+    "arena": "Arena 分数",
+    "image-edit": "Arena 分数",
+    "artificial-analysis": "Elo",
+    "editing": "Elo",
 }
 
 # Curated boards the column already discusses. Unknown keys on these pages,
@@ -219,6 +236,28 @@ def _spec_for(board):
             "score_label": "Arena 分数",
             "commentary": "",
         }
+    coding_labels = dict(CODING_BOARD_ORDER)
+    if page == "coding":
+        label = coding_labels.get(key) or str(board.get("title") or key or "编程")
+        return {
+            "section": "coding",
+            "label": label,
+            "title": str(board.get("title") or label),
+            "n": 3,
+            "score_label": CODING_SCORE.get(key) or "",
+            "commentary": "",
+        }
+    image_labels = dict(IMAGE_BOARD_ORDER)
+    if page == "image":
+        label = image_labels.get(key) or str(board.get("title") or key or "图像")
+        return {
+            "section": "image",
+            "label": label,
+            "title": str(board.get("title") or label),
+            "n": 3,
+            "score_label": IMAGE_SCORE.get(key) or "",
+            "commentary": "",
+        }
     section_id, _heading = PAGE_SECTION.get(page, (page or "other", PAGE_HEADING.get(page) or page or "其他榜"))
     return {
         "section": section_id,
@@ -324,6 +363,16 @@ def _lead_for(section_id, blocks, boards):
         if len(labels) <= 1:
             return "这张表的名次只在视频生成这一页里比。"
         return "、".join(labels) + "各自是一张表，名次不并成一个视频总榜。"
+    if section_id == "coding":
+        labels = [block.get("label") for block in blocks if block.get("label")]
+        if len(labels) <= 1:
+            return "这张表的名次只在编程与 Agent 这一页里比。"
+        return "、".join(labels) + "各自是一张表，名次不并成一个编程总榜。"
+    if section_id == "image":
+        labels = [block.get("label") for block in blocks if block.get("label")]
+        if len(labels) <= 1:
+            return "这张表的名次只在生图与修图这一页里比。"
+        return "、".join(labels) + "各自是一张表，名次不并成一个生图总榜。"
     return ""
 
 
@@ -334,6 +383,10 @@ def _note_for(section_id):
         return OPEN_NOTE
     if section_id == "video":
         return VIDEO_NOTE
+    if section_id == "coding":
+        return CODING_NOTE
+    if section_id == "image":
+        return IMAGE_NOTE
     return "这一栏的分数只在各自那张表里比，不能和其他榜换算。"
 
 
@@ -351,6 +404,16 @@ def _ordered_boards(data):
         if item is not None and ("video", key) not in seen:
             ordered.append(item)
             seen.add(("video", key))
+    for key, _label in CODING_BOARD_ORDER:
+        item = by.get(("coding", key))
+        if item is not None and ("coding", key) not in seen:
+            ordered.append(item)
+            seen.add(("coding", key))
+    for key, _label in IMAGE_BOARD_ORDER:
+        item = by.get(("image", key))
+        if item is not None and ("image", key) not in seen:
+            ordered.append(item)
+            seen.add(("image", key))
     extras = []
     for board in boards:
         key = (board.get("page"), board.get("key"))
@@ -411,11 +474,16 @@ def _highlights(sections):
             continue
         label = block.get("label") or "视频"
         bits.append(f"{label}最靠前的是 {names(block)[0]}")
+    for block in blocks:
+        if block.get("page") not in ("coding", "image") or not names(block):
+            continue
+        label = block.get("label") or block.get("title") or "这一榜"
+        bits.append(f"{label}最靠前的是 {names(block)[0]}")
     known = {("rank", "arena"), ("rank", "artificial-analysis"), ("rank", "epoch"), ("rank", "livebench"),
              ("open", "artificial-analysis"), ("open", "arena")}
     for block in blocks:
         key = (block.get("page"), block.get("key"))
-        if key in known or block.get("page") == "video" or not names(block):
+        if key in known or block.get("page") in ("video", "coding", "image") or not names(block):
             continue
         bits.append(f"{block.get('title') or block.get('label')}最靠前的是 {names(block)[0]}")
     return bits
@@ -837,7 +905,13 @@ def present_legacy(post):
             note = OPEN_NOTE
         sections.append({
             "id": sid,
-            "heading": {"chat": "综合对话与能力指数", "open": "开放权重", "video": "视频生成"}.get(sid, sid),
+            "heading": {
+                "chat": "综合对话与能力指数",
+                "open": "开放权重",
+                "video": "视频生成",
+                "coding": "编程与 Agent",
+                "image": "生图与修图",
+            }.get(sid, sid),
             "lead": lead,
             "boards": boards,
             "note": note,

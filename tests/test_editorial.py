@@ -27,6 +27,8 @@ SOURCE_HOSTS = (
     "onyx.app",
     "opencompass.org.cn",
     "cdn.opencompass.org.cn",
+    "tbench.ai",
+    "www.tbench.ai",
 )
 
 ARENA_COLS = ["排名", "模型", "机构", "许可", "Arena 分数", "票数", "榜单日期"]
@@ -139,9 +141,19 @@ def test_guides_are_unique_and_cover_known_boards():
     assert ("video", "arena") in editorial.BOARD_GUIDE
     assert ("video", "image-to-video") in editorial.BOARD_GUIDE
     assert ("video", "video-edit") in editorial.BOARD_GUIDE
+    assert ("coding", "webdev") in editorial.BOARD_GUIDE
+    assert ("coding", "agent") in editorial.BOARD_GUIDE
+    assert ("coding", "artificial-analysis") in editorial.BOARD_GUIDE
+    assert ("coding", "terminal-bench") in editorial.BOARD_GUIDE
+    assert ("image", "arena") in editorial.BOARD_GUIDE
+    assert ("image", "image-edit") in editorial.BOARD_GUIDE
+    assert ("image", "artificial-analysis") in editorial.BOARD_GUIDE
+    assert ("image", "editing") in editorial.BOARD_GUIDE
     assert ("video", "arena") in editorial.BOARD_DESC
     assert ("video", "image-to-video") in editorial.BOARD_DESC
     assert ("video", "video-edit") in editorial.BOARD_DESC
+    assert ("coding", "webdev") in editorial.BOARD_DESC
+    assert ("image", "arena") in editorial.BOARD_DESC
     descs = list(editorial.BOARD_DESC.values())
     assert len(descs) == len(set(descs)) == len(texts)
     for text in texts:
@@ -613,6 +625,130 @@ def test_image_and_edit_video_boards_stay_separate():
     assert "<loc>https://rank.seqandchem.com/video/image-to-video</loc>" in xml
     assert "<loc>https://rank.seqandchem.com/video/video-edit</loc>" in xml
     assert "arena.ai" not in xml
+
+
+def test_coding_and_image_boards_stand_alone():
+    data = sample()
+    data["boards"].extend([
+        board(
+            "coding", "webdev", "LMSYS Chatbot Arena · WebDev", ARENA_COLS,
+            [["1", "样例网页", "lab", "Proprietary", "1800.1", "20", "2026-12-23"]],
+            "网页开发盲测。",
+            source_url="https://arena.ai/leaderboard/webdev",
+        ),
+        board(
+            "coding", "agent", "LMSYS Chatbot Arena · Agent",
+            ["排名", "模型", "机构", "许可", "Agent 分数", "会话数", "榜单日期"],
+            [["1", "样例甲", "lab", "Proprietary", "0.349", "90", "2026-12-23"]],
+            "智能体任务。",
+            source_url="https://arena.ai/leaderboard/agent",
+        ),
+        board(
+            "coding", "terminal-bench", "Terminal-Bench 4.1",
+            ["排名", "模型", "机构", "智能体", "解决率 %", "试验次数", "日期"],
+            [["1", "样例终端", "lab", "Agent", "71.21", "330", "2026-12-21"]],
+            "终端任务。",
+            source_url="https://www.tbench.ai/leaderboard",
+        ),
+        board(
+            "image", "arena", "LMSYS Chatbot Arena · 文生图", ARENA_COLS,
+            [
+                ["1", "样例生图", "lab", "Proprietary", "1428.5", "30", "2026-12-16"],
+                ["2", "样例甲", "lab", "Proprietary", "1400.0", "8", "2026-12-16"],
+            ],
+            "文生图盲测。",
+            source_url="https://arena.ai/leaderboard/text-to-image",
+        ),
+        board(
+            "image", "editing", "Artificial Analysis · 图像编辑",
+            ["排名", "模型", "机构", "权重", "Elo", "出场次数", "发布"],
+            [["1", "样例修图", "lab", "闭源", "1220.0", "6762", "Nov 2026"]],
+            "图像编辑 Elo。",
+            source_url="https://artificialanalysis.ai/image/leaderboard/editing",
+        ),
+    ])
+    home = server.home(data)
+    assert_no_source_links(home)
+    assert "「编程与 Agent」3 张" in home
+    assert "「生图与修图」2 张" in home
+    header = home.split("</header>", 1)[0]
+    visible = home.split("<header>", 1)[1].split("</header>", 1)[0]
+    assert ">编程与 Agent</a>" in header
+    assert ">生图与修图</a>" in header
+    assert ">榜单跟踪<" in visible
+    assert "seqandchem" not in visible.lower()
+    assert "seqandchem" not in body(home).lower()
+
+    coding = server.section(data, "coding")
+    image = server.section(data, "image")
+    assert_no_source_links(coding)
+    assert_no_source_links(image)
+    assert 'href="/coding/webdev"' in coding
+    assert 'href="/coding/agent"' in coding
+    assert 'href="/coding/terminal-bench"' in coding
+    assert 'href="/image/arena"' in image
+    assert 'href="/image/editing"' in image
+    assert editorial.section_description("coding", data["boards"]) in coding
+    assert editorial.section_description("image", data["boards"]) in image
+    assert ">广告<" in coding
+    assert ">广告<" in image
+
+    webdev, status = server.board_page(data, "coding", "webdev")
+    assert status == 200
+    assert_no_source_links(webdev)
+    assert "样例网页" in webdev
+    assert "1800.1" in webdev
+    assert 'rel="canonical" href="https://rank.seqandchem.com/coding/webdev"' in webdev
+    assert ">广告<" in webdev
+    assert "tbench.ai" not in webdev
+    assert "arena.ai" not in webdev
+
+    image_html, status = server.board_page(data, "image", "arena")
+    assert status == 200
+    assert_no_source_links(image_html)
+    assert "样例生图" in image_html
+    assert "1428.5" in image_html
+    assert 'href="/rank/arena"' in image_html
+    assert 'rel="canonical" href="https://rank.seqandchem.com/image/arena"' in image_html
+
+    model_html, status = server.model_page(data, "样例甲")
+    assert status == 200
+    assert "编程与 Agent 的名次来自另一场评测" in model_html
+    assert "生图与修图的名次来自另一场评测" in model_html
+    assert_no_source_links(model_html)
+
+    xml = server.sitemap_xml(data).decode()
+    assert "<loc>https://rank.seqandchem.com/coding</loc>" in xml
+    assert "<loc>https://rank.seqandchem.com/coding/webdev</loc>" in xml
+    assert "<loc>https://rank.seqandchem.com/image</loc>" in xml
+    assert "<loc>https://rank.seqandchem.com/image/arena</loc>" in xml
+    assert "arena.ai" not in xml
+    assert "tbench.ai" not in xml
+    feed = server.rss_feed(data).decode()
+    assert "WebDev" in feed
+    assert "文生图" in feed
+    assert "arena.ai" not in feed
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "boards.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        previous = server.DATA
+        server.DATA = root / "boards.json"
+        try:
+            req = type("Req", (), {"path": "/coding"})()
+            status, _ctype, raw, _headers = server.Handler._build(req)
+            assert status == 200
+            text = raw.decode()
+            assert "编程与 Agent" in text
+            assert "seqandchem" not in text.split("<body>", 1)[1].lower()
+            req = type("Req", (), {"path": "/image/arena"})()
+            status, _ctype, raw, _headers = server.Handler._build(req)
+            assert status == 200
+            text = raw.decode()
+            assert "样例生图" in text
+            assert "arena.ai" not in text
+        finally:
+            server.DATA = previous
 
 
 def _write_snapshot(root, page, key, sid, body):

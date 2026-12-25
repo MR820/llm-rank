@@ -41,11 +41,13 @@ def test_notify_submits_model_pages_and_hides_the_key():
     ok, detail = sync.notify_indexnow([rank_hf, live], [rank_hf, open_hf, live], submit=fake)
     assert ok and len(calls) == 1
     urls = calls[0]
-    assert urls[:7] == [
+    assert urls[:9] == [
         SITE + "/",
         SITE + "/rank",
         SITE + "/open",
         SITE + "/video",
+        SITE + "/coding",
+        SITE + "/image",
         SITE + "/models",
         SITE + "/feed.xml",
         SITE + "/sitemap.xml",
@@ -83,11 +85,13 @@ def test_model_url_cap_keeps_section_urls():
     ok, detail = sync.notify_indexnow(changed, changed, submit=fake, limit=2)
     assert not ok
     urls = calls[0]
-    assert urls[:7] == [
+    assert urls[:9] == [
         SITE + "/",
         SITE + "/rank",
         SITE + "/open",
         SITE + "/video",
+        SITE + "/coding",
+        SITE + "/image",
         SITE + "/models",
         SITE + "/feed.xml",
         SITE + "/sitemap.xml",
@@ -210,6 +214,208 @@ def test_arena_video_configs_are_the_published_overall_boards():
         assert "http" not in item["about"]
         assert item["title"].startswith("LMSYS Chatbot Arena · ")
         assert item["source_url"].startswith("https://")
+
+
+def test_arena_coding_and_image_configs_are_the_published_overall_boards():
+    coding = {item["key"]: item for item in sync.ARENA_CODING_BOARDS}
+    image = {item["key"]: item for item in sync.ARENA_IMAGE_BOARDS}
+    assert list(coding) == ["webdev", "agent"]
+    assert coding["webdev"]["config"] == "webdev"
+    assert coding["agent"]["config"] == "agent"
+    assert list(image) == ["arena", "image-edit"]
+    assert image["arena"]["config"] == "text_to_image"
+    assert image["image-edit"]["config"] == "image_edit"
+    for item in sync.ARENA_CODING_BOARDS + sync.ARENA_IMAGE_BOARDS:
+        assert "http" not in item["about"]
+        assert item["title"].startswith("LMSYS Chatbot Arena · ")
+        assert item["source_url"].startswith("https://")
+
+
+def test_arena_rows_fallback_keeps_overall_when_filter_fails():
+    calls = []
+
+    def fake(url, timeout=60, attempts=None):
+        calls.append(url)
+        if "/filter?" in url:
+            raise TimeoutError("filter down")
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        offset = int(query.get("offset", ["0"])[0])
+        if offset:
+            return {"num_rows_total": 3, "rows": []}
+        return {
+            "num_rows_total": 3,
+            "rows": [
+                {"row": {"rank": 2, "model_name": "乙", "category": "webdev", "rating": 1}},
+                {"row": {"rank": 1, "model_name": "甲", "category": "overall", "rating": 9}},
+                {"row": {"rank": 3, "model_name": "丙", "category": "", "rating": 8}},
+            ],
+        }
+
+    old = sync.hf_filter
+    sync.hf_filter = fake
+    try:
+        rows = sync.load_arena_config("webdev", "empty")
+    finally:
+        sync.hf_filter = old
+    assert [row["model_name"] for row in rows] == ["甲", "丙"]
+    assert any("/filter?" in url for url in calls)
+    assert any("/rows?" in url for url in calls)
+
+
+def test_aa_image_parser_keeps_the_table_with_most_appearances():
+    small = (
+        '[{"formatted":{"rank":1,"elo":"1100","appearances":"10","released":"Jan 2026"},'
+        '"values":{"id":"a","name":"SmallTable","url":null,"rank":0,"elo":1100.2,"appearances":10,'
+        '"creator":{"id":"1","name":"Lab"},"openWeightsUrl":null}}]'
+    )
+    big = (
+        '[{"formatted":{"rank":1,"elo":"1265","appearances":"6,391","released":"Nov 2026"},'
+        '"values":{"id":"b","name":"MainAlpha","url":null,"rank":0,"elo":1265.42,"appearances":6391,'
+        '"creator":{"id":"2","name":"OpenAI"},"openWeightsUrl":null}},'
+        '{"formatted":{"rank":2,"elo":"1200","appearances":"100","released":"Oct 2026"},'
+        '"values":{"id":"c","name":"MainBeta","url":null,"rank":1,"elo":1200.1,"appearances":100,'
+        '"creator":{"id":"3","name":"Lab"},"openWeightsUrl":"https://example.invalid/w"}}]'
+    )
+    blob = small + big
+    escaped = blob.replace("\\", "\\\\").replace('"', '\\"')
+    html = '<script>self.__next_f.push([1,"' + escaped + '"])</script>'
+    rows = sync.format_aa_image(sync.aa_image_table(html))
+    assert [row[1] for row in rows] == ["MainAlpha", "MainBeta"]
+    assert rows[0][:5] == [1, "MainAlpha", "OpenAI", "闭源", "1265.4"]
+    assert rows[1][3] == "开源权重"
+    assert "SmallTable" not in {row[1] for row in rows}
+
+
+def test_aa_coding_and_tbench_parsers_keep_source_order():
+    coding_blob = (
+        '{"displayLabel":"AgentB - ModelB","agentName":"AgentB","provider":"b",'
+        '"agentCreator":{"name":"LabB"},"isUnavailable":false,"indexScore":0.51,'
+        '"mean":{"agentWallTimeSec":12.2}}'
+        '{"displayLabel":"AgentA - ModelA","agentName":"AgentA","provider":"a",'
+        '"agentCreator":{"name":"LabA"},"isUnavailable":false,"indexScore":0.6022,'
+        '"mean":{"agentWallTimeSec":30}}'
+        '{"displayLabel":"Retired","agentName":"Retired","provider":"x",'
+        '"agentCreator":{"name":"LabX"},"isUnavailable":true,"indexScore":0.99,'
+        '"mean":{"agentWallTimeSec":1}}'
+    )
+    escaped = coding_blob.replace("\\", "\\\\").replace('"', '\\"')
+    html = '<script>self.__next_f.push([1,"' + escaped + '"])</script>'
+    rows = sync.format_aa_coding(sync.aa_coding_agents(html))
+    assert [row[1] for row in rows] == ["AgentA - ModelA", "AgentB - ModelB"]
+    assert rows[0][4] == "60.2"
+    assert "Retired" not in {row[1] for row in rows}
+
+    tbench_blob = (
+        '{"rows":['
+        '{"rank":2,"metadata":{"date":"2026-12-21","model_org":{"label":"Anthropic"},'
+        '"agent_display":{"label":"Claude Code"},"model_display":{"label":"Opus 5.6"}},'
+        '"metrics":{"accuracy":70.3,"n_trials":330}},'
+        '{"rank":1,"metadata":{"date":"2026-11-17","model_org":{"label":"GitHub"},'
+        '"agent_display":{"label":"GitHub Copilot"},"model_display":{"label":"Copilot Fusion"}},'
+        '"metrics":{"accuracy":71.21,"n_trials":330}}'
+        "]}"
+    )
+    escaped = tbench_blob.replace("\\", "\\\\").replace('"', '\\"')
+    html = '<script>self.__next_f.push([1,"' + escaped + '"])</script>'
+    formatted = sync.format_tbench(sync.tbench_rows(html))
+    assert formatted[0][:5] == [1, "GitHub Copilot · Copilot Fusion", "GitHub", "GitHub Copilot", "71.21"]
+    assert formatted[1][1] == "Claude Code · Opus 5.6"
+    whole = sync.format_tbench([{"rank": 1, "name": "Codex · GPT-6 Astra", "org": "OpenAI", "agent": "Codex", "accuracy": 60, "trials": 330, "date": "2026-09-03"}])
+    assert whole[0][4] == "60.00"
+
+
+def test_agent_arena_rows_keep_source_score():
+    rows, date = sync.format_arena_agent([
+        {"rank": 2, "model_name": "乙", "organization": "b", "license": "MIT", "score": 0.2, "session_count": 3, "leaderboard_publish_date": "2026-12-23"},
+        {"rank": 1, "model_name": "甲", "organization": "a", "license": "Proprietary", "score": 0.3493, "session_count": 9, "leaderboard_publish_date": "2026-12-23"},
+    ])
+    assert date == "2026-12-23"
+    assert rows[0][:5] == [1, "甲", "a", "Proprietary", "0.349"]
+    assert rows[1][1] == "乙"
+
+
+def test_unchanged_coding_ranks_do_not_write_a_snapshot():
+    cols = ["排名", "模型", "机构", "智能体", "解决率 %", "试验次数", "日期"]
+    base = ["1", "样例编程", "lab", "Agent", "71.21", "330", "2026-12-21"]
+    trials_only = ["1", "样例编程", "lab", "Agent", "71.21", "400", "2026-12-22"]
+    score_changed = ["1", "样例编程", "lab", "Agent", "70.30", "330", "2026-12-21"]
+    assert sync.content_hash(cols, [base]) == sync.content_hash(cols, [trials_only])
+    assert sync.content_hash(cols, [base]) != sync.content_hash(cols, [score_changed])
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        old_data, old_hist = sync.DATA, sync.HIST
+        sync.DATA = root / "boards.json"
+        sync.HIST = root / "history"
+        try:
+            item = {
+                "page": "coding",
+                "key": "terminal-bench",
+                "title": "Terminal-Bench 4.1",
+                "columns": cols,
+                "rows": [base],
+                "fetched_at": "2026-12-12T12:00:00+08:00",
+                "rows_at": "2026-12-12T12:00:00+08:00",
+                "error": "",
+            }
+            sync.record_snapshots([item])
+            folder = sync.HIST / "coding" / "terminal-bench"
+            assert len(list(folder.glob("*.json"))) == 1
+            sync.DATA.write_text(json.dumps({"boards": [item]}, ensure_ascii=False), encoding="utf-8")
+            again = dict(item)
+            again["rows"] = [trials_only]
+            again["fetched_at"] = "2026-12-13T12:00:00+08:00"
+            again["rows_at"] = "2026-12-13T12:00:00+08:00"
+            sync.record_snapshots([again])
+            assert again["changed"] is False
+            assert again["status"] == "same"
+            assert len(list(folder.glob("*.json"))) == 1
+        finally:
+            sync.DATA = old_data
+            sync.HIST = old_hist
+
+
+def test_one_source_failure_does_not_stop_the_sync_run():
+    names = [
+        "fetch_arena", "fetch_aa", "fetch_hf", "fetch_livebench", "fetch_epoch",
+        "fetch_open_weights", "fetch_benchlm", "fetch_onyx", "fetch_opencompass",
+        "fetch_arena_video", "fetch_arena_agent", "fetch_arena_specialty",
+        "fetch_aa_coding", "fetch_tbench", "fetch_aa_image",
+    ]
+    originals = {name: getattr(sync, name) for name in names}
+    old_record = sync.record_snapshots
+    old_notify = sync.notify_indexnow
+    old_sleep = sync.time.sleep
+    old_data = sync.DATA
+
+    def boom(*_args, **_kwargs):
+        raise TimeoutError("upstream down")
+
+    def ok_rows(*_args, **_kwargs):
+        return [[1, "甲", "1"]], ""
+
+    for name in names:
+        setattr(sync, name, ok_rows)
+    sync.fetch_tbench = boom
+    sync.record_snapshots = lambda boards: None
+    sync.notify_indexnow = lambda changed, boards=None: (False, "no-changes")
+    sync.time.sleep = lambda _seconds: None
+    with tempfile.TemporaryDirectory() as tmp:
+        sync.DATA = Path(tmp) / "boards.json"
+        try:
+            sync.run()
+            payload = json.loads(sync.DATA.read_text(encoding="utf-8"))
+            by_id = {(item["page"], item["key"]): item for item in payload["boards"]}
+            assert by_id[("coding", "terminal-bench")]["error"]
+            assert by_id[("coding", "webdev")]["rows"] == [[1, "甲", "1"]]
+            assert by_id[("image", "arena")]["rows"] == [[1, "甲", "1"]]
+            assert not by_id[("image", "arena")]["error"]
+        finally:
+            sync.DATA = old_data
+            sync.record_snapshots = old_record
+            sync.notify_indexnow = old_notify
+            sync.time.sleep = old_sleep
+            for name, fn in originals.items():
+                setattr(sync, name, fn)
 
 
 def test_unchanged_video_ranks_do_not_write_a_snapshot():

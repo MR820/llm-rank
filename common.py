@@ -22,6 +22,10 @@ SCORE_COL_NAMES = (
     "综合",
     "综合分",
     "已公布基准均值",
+    "Agent 分数",
+    "编程智能体指数",
+    "解决率 %",
+    "Elo",
 )
 
 DEFAULT_LOCK = Path("/var/lib/llm-rank/llm-rank.lock")

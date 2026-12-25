@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 
 import blog  # noqa: E402
 import server  # noqa: E402
-from column import VIDEO_NOTE, build_column, render_column  # noqa: E402
+from column import CODING_NOTE, IMAGE_NOTE, VIDEO_NOTE, build_column, render_column  # noqa: E402
 from common import column_time  # noqa: E402
 
 SH = timezone(timedelta(hours=8))
@@ -265,7 +265,7 @@ def test_full_column_has_sections_and_new_pages():
     post = build_column(full_boards(), now)
     assert post["slug"] == "2026-w52"
     headings = [section["heading"] for section in post["sections"]]
-    assert headings == ["综合对话与能力指数", "开放权重", "视频生成", "编程"]
+    assert headings == ["综合对话与能力指数", "开放权重", "视频生成", "编程与 Agent"]
     assert post["highlights"][0].startswith("Arena 前三是")
     assert any("样例编程甲" in item for item in post["highlights"])
     open_arena = block_named(post, "开放权重盲测")
@@ -276,7 +276,7 @@ def test_full_column_has_sections_and_new_pages():
     assert "综合对话与能力指数" in html
     assert "开放权重" in html
     assert "视频生成" in html
-    assert "<h2>编程</h2>" in html
+    assert "<h2>编程与 Agent</h2>" in html
     assert 'href="/coding/swe"' in html
     assert 'href="/model/' in html
     assert 'class="ranks"' in html
@@ -289,6 +289,139 @@ def test_full_column_has_sections_and_new_pages():
     assert "seqandchem" not in html.lower()
     assert "样例编程甲" in html and "70.2" in html
     assert "9999" not in html
+
+
+def test_column_quotes_coding_and_image_boards_without_inventing():
+    data = full_boards()
+    data["boards"].extend([
+        {
+            "page": "coding",
+            "key": "webdev",
+            "title": "LMSYS Chatbot Arena · WebDev",
+            "columns": ARENA_COLS,
+            "rows": [
+                ["1", "样例网页甲", "lab", "Proprietary", "1800.1", "20", "2026-12-23"],
+                ["2", "样例网页乙", "lab", "Proprietary", "1770.4", "12", "2026-12-23"],
+            ],
+        },
+        {
+            "page": "coding",
+            "key": "agent",
+            "title": "LMSYS Chatbot Arena · Agent",
+            "columns": ["排名", "模型", "机构", "许可", "Agent 分数", "会话数", "榜单日期"],
+            "rows": [["1", "样例智能体", "lab", "Proprietary", "0.349", "90", "2026-12-23"]],
+        },
+        {
+            "page": "coding",
+            "key": "artificial-analysis",
+            "title": "Artificial Analysis · 编程智能体",
+            "columns": ["排名", "模型", "机构", "智能体", "编程智能体指数", "单任务耗时 秒"],
+            "rows": [["1", "样例编程智能体", "lab", "Agent", "72.4", "18"]],
+        },
+        {
+            "page": "coding",
+            "key": "terminal-bench",
+            "title": "Terminal-Bench 4.1",
+            "columns": ["排名", "模型", "机构", "智能体", "解决率 %", "试验次数", "日期"],
+            "rows": [["1", "样例终端", "lab", "Agent", "71.21", "330", "2026-12-21"]],
+            "kept_previous": True,
+            "rows_at": "2026-12-21T12:00:00+08:00",
+        },
+        {
+            "page": "image",
+            "key": "arena",
+            "title": "LMSYS Chatbot Arena · 文生图",
+            "columns": ARENA_COLS,
+            "rows": [
+                ["1", "样例生图甲", "lab", "Proprietary", "1428.5", "30", "2026-12-16"],
+                ["2", "样例生图乙", "lab", "Proprietary", "1400.0", "8", "2026-12-16"],
+            ],
+        },
+        {
+            "page": "image",
+            "key": "image-edit",
+            "title": "LMSYS Chatbot Arena · 图像编辑",
+            "columns": ARENA_COLS,
+            "rows": [["1", "样例修图甲", "lab", "Proprietary", "1390.2", "11", "2026-12-16"]],
+        },
+        {
+            "page": "image",
+            "key": "artificial-analysis",
+            "title": "Artificial Analysis · 文生图",
+            "columns": ["排名", "模型", "机构", "权重", "Elo", "出场次数", "发布"],
+            "rows": [["1", "样例文生图指数", "lab", "闭源", "1188.0", "5400", "Dec 2026"]],
+        },
+        {
+            "page": "image",
+            "key": "editing",
+            "title": "Artificial Analysis · 图像编辑",
+            "columns": ["排名", "模型", "机构", "权重", "Elo", "出场次数", "发布"],
+            "rows": [["1", "样例修图指数", "lab", "闭源", "1220.0", "6762", "Nov 2026"]],
+        },
+    ])
+    post = build_column(data, datetime(2026, 12, 21, 12, 30, tzinfo=SH))
+    headings = [section["heading"] for section in post["sections"]]
+    assert headings == ["综合对话与能力指数", "开放权重", "视频生成", "编程与 Agent", "生图与修图"]
+    text = json.dumps(post, ensure_ascii=False)
+    assert "样例网页甲" in text and "1800.1" in text
+    assert "样例智能体" in text and "0.349" in text
+    assert "样例编程智能体" in text and "72.4" in text
+    assert "样例终端" in text and "71.21" in text
+    assert "样例生图甲" in text and "1428.5" in text
+    assert "样例修图甲" in text and "1390.2" in text
+    assert "样例文生图指数" in text and "1188.0" in text
+    assert "样例修图指数" in text and "1220.0" in text
+    assert "虚构编程甲" not in text
+    assert "9999.9" not in text
+    assert "arena.ai" not in text
+    assert "artificialanalysis.ai" not in text
+    assert "tbench.ai" not in text
+    assert "seqandchem" not in text.lower()
+    webdev = block_named(post, "WebDev")
+    agent = block_named(post, "Agent")
+    coding_index = block_named(post, "编程智能体")
+    terminal = block_named(post, "Terminal-Bench")
+    image = block_named(post, "文生图")
+    image_edit = block_named(post, "图像编辑")
+    image_index = block_named(post, "文生图指数")
+    editing = block_named(post, "图像编辑指数")
+    assert webdev["href"] == "/coding/webdev"
+    assert agent["href"] == "/coding/agent"
+    assert coding_index["href"] == "/coding/artificial-analysis"
+    assert terminal["href"] == "/coding/terminal-bench"
+    assert image["href"] == "/image/arena"
+    assert image_edit["href"] == "/image/image-edit"
+    assert image_index["href"] == "/image/artificial-analysis"
+    assert editing["href"] == "/image/editing"
+    assert webdev["entries"][0]["score"] == "1800.1"
+    assert webdev["entries"][0]["score_label"] == "Arena 分数"
+    assert agent["entries"][0]["score_label"] == "Agent 分数"
+    assert coding_index["entries"][0]["score_label"] == "编程智能体指数"
+    assert terminal["entries"][0]["score_label"] == "解决率 %"
+    assert image_index["entries"][0]["score_label"] == "Elo"
+    assert editing["entries"][0]["score_label"] == "Elo"
+    assert "2026 年 12 月 21 日 12:00（上海）" in terminal["stale"]
+    coding = next(section for section in post["sections"] if section["id"] == "coding")
+    image_section = next(section for section in post["sections"] if section["id"] == "image")
+    assert [block["key"] for block in coding["boards"]] == [
+        "webdev", "agent", "artificial-analysis", "terminal-bench", "swe",
+    ]
+    assert [block["key"] for block in image_section["boards"]] == [
+        "arena", "image-edit", "artificial-analysis", "editing",
+    ]
+    assert coding["note"] == CODING_NOTE
+    assert image_section["note"] == IMAGE_NOTE
+    html = render_column(post)
+    assert "<h2>编程与 Agent</h2>" in html
+    assert "<h2>生图与修图</h2>" in html
+    assert 'href="/coding/webdev"' in html
+    assert 'href="/image/arena"' in html
+    assert html.count(CODING_NOTE) == 1
+    assert html.count(IMAGE_NOTE) == 1
+    assert "arena.ai" not in html
+    assert "seqandchem" not in html.lower()
+    assert "WebDev最靠前的是 样例网页甲" in post["summary"]
+    assert "文生图最靠前的是 样例生图甲" in post["summary"]
 
 
 def test_legacy_column_renders_sections_and_one_video_note():

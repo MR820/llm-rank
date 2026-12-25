@@ -45,6 +45,43 @@ BOARD_GUIDE = {
         "输入是已有视频，不是从文字或图片从头生成。它和文生视频、图生视频、聊天盲测不是同一场对战，分数不能换算。"
         "票数少时，相邻名次更不稳。"
     ),
+    ("coding", "webdev"): (
+        "人类匿名对比两份按同一需求生成的页面后打出的 Arena 分数，只在这一张 WebDev 表里比大小。"
+        "它和聊天盲测、智能体任务、自动编程评测不是同一场对战，分数不能换算。"
+        "相邻几分常常落在投票起伏里，票数少的行更不要当成稳定领先。"
+    ),
+    ("coding", "agent"): (
+        "按公开任务结果给出的 Agent 分数，只在这一张智能体表里比大小。"
+        "它不是聊天 Elo，也不是 WebDev 投票分，不能和那些表换算。"
+        "会话数写在表上。会话少时，相邻名次更不要当成已经拉开差距。"
+    ),
+    ("coding", "artificial-analysis"): (
+        "按编程智能体指数从高到低。表上的指数是来源 0 到 1 的分数乘以 100，方便阅读，排序仍跟来源一致。"
+        "单任务耗时是旁列，不决定名次。这一行的名字是智能体和模型的组合，不是单独的聊天模型。"
+    ),
+    ("coding", "terminal-bench"): (
+        "按来源给出的解决率排列。模型和智能体写在同一行，因为同一模型换智能体后是另一条结果。"
+        "试验次数是旁列。这个解决率不能换成 Arena 分数或编程智能体指数。"
+    ),
+    ("image", "arena"): (
+        "人类匿名对比两张文生图后打出的 Arena 分数，只在这一张文生图表里比大小。"
+        "它和图像编辑、视频生成、聊天盲测不是同一场对战，分数不能换算。"
+        "相邻几分常常落在投票起伏里，票数少的行更不要当成稳定领先。"
+    ),
+    ("image", "image-edit"): (
+        "人类匿名对比两张编辑后的图片后打出的 Arena 分数，只在这一张图像编辑表里比大小。"
+        "输入是已有图片，不是从文字从头生成。它和文生图、视频编辑、聊天盲测不是同一场对战，分数不能换算。"
+        "票数少时，相邻名次更不稳。"
+    ),
+    ("image", "artificial-analysis"): (
+        "按页面默认总表的 Elo 从高到低。出场次数是旁列。"
+        "同一来源页里还有按题材拆开的表，这一页只收出场次数最多的总表。"
+        "这个 Elo 不能换成 Arena 文生图分数。"
+    ),
+    ("image", "editing"): (
+        "按图像编辑总表的 Elo 从高到低。它和同一来源的文生图表不是同一场对战，分数不能换算。"
+        "出场次数是旁列。权重列只区分来源是否给出开放权重地址。"
+    ),
     ("open", "artificial-analysis"): (
         "从同一份智力指数里只留开放权重，并按指数重排。这里的第 1 名是开放权重里指数最高的，"
         "不一定是模型排名里那一页的第 1 名。速度和价格仍是旁列，不决定顺序。"
@@ -83,6 +120,14 @@ BOARD_DESC = {
     ("video", "arena"): "Arena 文生视频的人类盲测分数。只在本表比大小，不能换成聊天盲测的分数。票数少的相邻名次更不稳。",
     ("video", "image-to-video"): "Arena 图生视频的人类盲测分数。只在本表比大小，不能换成文生视频、视频编辑或聊天盲测的分数。票数少的相邻名次更不稳。",
     ("video", "video-edit"): "Arena 视频编辑的人类盲测分数。只在本表比大小，不能换成文生视频、图生视频或聊天盲测的分数。票数少的相邻名次更不稳。",
+    ("coding", "webdev"): "Arena 网页开发的人类盲测分数。只在本表比大小，不能换成聊天盲测或智能体任务的分数。票数少的相邻名次更不稳。",
+    ("coding", "agent"): "Arena 智能体任务的公开分数。只在本表比大小，不能换成聊天 Elo 或 WebDev 投票分。",
+    ("coding", "artificial-analysis"): "Artificial Analysis 编程智能体指数。名字是智能体和模型的组合，耗时不参与排序。",
+    ("coding", "terminal-bench"): "Terminal-Bench 按解决率排列。同一模型换智能体后是另一条结果，不能和其他编程榜换算。",
+    ("image", "arena"): "Arena 文生图的人类盲测分数。只在本表比大小，不能换成图像编辑、视频生成或聊天盲测的分数。",
+    ("image", "image-edit"): "Arena 图像编辑的人类盲测分数。只在本表比大小，不能换成文生图、视频编辑或聊天盲测的分数。",
+    ("image", "artificial-analysis"): "Artificial Analysis 文生图总表的 Elo。只收出场次数最多的总表，不能换成 Arena 文生图分数。",
+    ("image", "editing"): "Artificial Analysis 图像编辑总表的 Elo。和该来源的文生图表不是同一场对战。",
     ("open", "artificial-analysis"): "Artificial Analysis 的开放权重要智力指数。第 1 名不一定是总榜第 1 名，速度和价格不参与排序。",
     ("open", "arena"): "Arena 去掉闭源行后的 Elo。名次列保留总榜原号，空号是被去掉的闭源模型。",
     ("open", "open-weights"): "The Open Weights 的开源智力指数、速度和价格。不在表里只说明这份名单未收录。",
@@ -116,6 +161,18 @@ VIDEO_BOARD_ORDER = (
     ("image-to-video", "图生视频"),
     ("video-edit", "视频编辑"),
 )
+CODING_BOARD_ORDER = (
+    ("webdev", "WebDev"),
+    ("agent", "Agent"),
+    ("artificial-analysis", "编程智能体"),
+    ("terminal-bench", "Terminal-Bench"),
+)
+IMAGE_BOARD_ORDER = (
+    ("arena", "文生图"),
+    ("image-edit", "图像编辑"),
+    ("artificial-analysis", "文生图指数"),
+    ("editing", "图像编辑指数"),
+)
 
 
 def video_kind_labels(boards):
@@ -128,10 +185,19 @@ def video_kind_labels(boards):
     return [label for key, label in VIDEO_BOARD_ORDER if key in present]
 
 
+def board_kind_labels(boards, page, order):
+    present = set()
+    for board in boards or []:
+        if board.get("page") != page:
+            continue
+        present.add(board.get("key"))
+    return [label for key, label in order if key in present]
+
+
 def home_description(boards):
     if not boards:
-        return "对照多份公开榜的大模型排名、开源模型排名和视频生成排名。数据尚未同步；每天 12:00（上海）拉取，失败不填猜测名次。"
-    return "对照多份公开榜的大模型排名、开源模型排名和视频生成排名，不另算综合名次。每天 12:00（上海）同步，名次变化才记历史快照。"
+        return "对照多份公开榜的大模型排名、开源模型排名、视频生成排名、编程与 Agent 排名和生图与修图排名。数据尚未同步；每天 12:00（上海）拉取，失败不填猜测名次。"
+    return "对照多份公开榜的大模型排名、开源模型排名、视频生成排名、编程与 Agent 排名和生图与修图排名，不另算综合名次。每天 12:00（上海）同步，名次变化才记历史快照。"
 
 
 def section_description(group, boards):
@@ -145,6 +211,14 @@ def section_description(group, boards):
         kinds = video_kind_labels(items)
         what = "、".join(kinds) if kinds else "视频"
         return f"视频生成当前 {count} 张，收录{what}的公开名次，不能和聊天榜或开源榜的分数换算。每天中午同步，名次变化才留快照。"
+    if group == "coding":
+        kinds = board_kind_labels(items, "coding", CODING_BOARD_ORDER)
+        what = "、".join(kinds) if kinds else "编程与 Agent"
+        return f"编程与 Agent 当前 {count} 张，收录{what}的公开名次，不能和聊天榜或开源榜的分数换算。每天中午同步，名次变化才留快照。"
+    if group == "image":
+        kinds = board_kind_labels(items, "image", IMAGE_BOARD_ORDER)
+        what = "、".join(kinds) if kinds else "生图与修图"
+        return f"生图与修图当前 {count} 张，收录{what}的公开名次，不能和聊天榜、视频榜的分数换算。每天中午同步，名次变化才留快照。"
     return "公开榜名次。每天 12:00（上海）同步，名次变化才记历史快照。"
 
 
@@ -241,10 +315,12 @@ def home_prose(boards, synced_at=""):
     rank = [b for b in boards if b.get("page") == "rank"]
     opened = [b for b in boards if b.get("page") == "open"]
     video = [b for b in boards if b.get("page") == "video"]
+    coding = [b for b in boards if b.get("page") == "coding"]
+    image = [b for b in boards if b.get("page") == "image"]
     if not boards:
         return _sections([
             ("和单张来源榜的差别", [
-                "这里把多份公开榜放在一起对照：模型排名、开源模型排名、视频生成各看各的，同一模型在不同榜上的名次不合并成综合分。",
+                "这里把多份公开榜放在一起对照：模型排名、开源模型排名、视频生成、编程与 Agent、生图与修图各看各的，同一模型在不同榜上的名次不合并成综合分。",
             ]),
             ("同步与历史", [
                 "同步定在每天 12:00（上海）。某一张榜的名次或排序用的分数变了，才写入新的历史快照；"
@@ -265,27 +341,50 @@ def home_prose(boards, synced_at=""):
     placed = [f"「模型排名」{len(rank)} 张", f"「开源模型排名」{len(opened)} 张"]
     if video:
         placed.append(f"「视频生成」{len(video)} 张")
+    if coding:
+        placed.append(f"「编程与 Agent」{len(coding)} 张")
+    if image:
+        placed.append(f"「生图与修图」{len(image)} 张")
+    extra_bits = []
     if video:
         kinds = video_kind_labels(video)
         if kinds == ["文生视频"]:
-            contrast = (
-                "同一模型在聊天盲测、综合指数、学术表和文生视频上的位置经常不同；"
-                "模型页只把各榜已经列出的名次并排，不另算综合名次。"
-                "文生视频的分数只在视频生成那一页里比。"
-            )
+            extra_bits.append("文生视频的分数只在视频生成那一页里比")
         elif kinds:
-            joined = "、".join(kinds)
-            contrast = (
-                "同一模型在聊天盲测、综合指数、学术表和视频生成上的位置经常不同；"
-                "模型页只把各榜已经列出的名次并排，不另算综合名次。"
-                f"{joined}的分数各自只在自己那一页里比，不能互相换算，也不能换成聊天盲测的分数。"
-            )
+            extra_bits.append("、".join(kinds) + "的分数各自只在自己那一页里比，不能互相换算，也不能换成聊天盲测的分数")
         else:
-            contrast = (
-                "同一模型在聊天盲测、综合指数、学术表和视频生成上的位置经常不同；"
-                "模型页只把各榜已经列出的名次并排，不另算综合名次。"
-                "视频生成的分数只在各自那一页里比，不能换成聊天盲测的分数。"
-            )
+            extra_bits.append("视频生成的分数只在各自那一页里比，不能换成聊天盲测的分数")
+    if coding:
+        extra_bits.append("编程与 Agent 的分数只在各自那一页里比，不能换成聊天盲测的分数")
+    if image:
+        extra_bits.append("生图与修图的分数只在各自那一页里比，不能换成聊天盲测或视频生成的分数")
+    if extra_bits:
+        contrast = (
+            "同一模型在聊天盲测、综合指数、学术表和其他专项榜上的位置经常不同；"
+            "模型页只把各榜已经列出的名次并排，不另算综合名次。"
+            + "。".join(extra_bits) + "。"
+        )
+        if video and not coding and not image:
+            kinds = video_kind_labels(video)
+            if kinds == ["文生视频"]:
+                contrast = (
+                    "同一模型在聊天盲测、综合指数、学术表和文生视频上的位置经常不同；"
+                    "模型页只把各榜已经列出的名次并排，不另算综合名次。"
+                    "文生视频的分数只在视频生成那一页里比。"
+                )
+            elif kinds:
+                joined = "、".join(kinds)
+                contrast = (
+                    "同一模型在聊天盲测、综合指数、学术表和视频生成上的位置经常不同；"
+                    "模型页只把各榜已经列出的名次并排，不另算综合名次。"
+                    f"{joined}的分数各自只在自己那一页里比，不能互相换算，也不能换成聊天盲测的分数。"
+                )
+            else:
+                contrast = (
+                    "同一模型在聊天盲测、综合指数、学术表和视频生成上的位置经常不同；"
+                    "模型页只把各榜已经列出的名次并排，不另算综合名次。"
+                    "视频生成的分数只在各自那一页里比，不能换成聊天盲测的分数。"
+                )
     else:
         contrast = (
             "同一模型在盲测、综合指数和学术表上的位置经常不同；"
@@ -408,6 +507,46 @@ def section_prose(group, boards):
             ]),
             ("更新节奏", [
                 "每天 12:00（上海）拉一次。名次或 Arena 分数变了，回溯里才会多一个时间点；"
+                "卡片写「来源未变」就是没有新快照。拉取失败的榜继续显示上一份有效行。",
+            ]),
+        ])
+    if group == "coding":
+        listing = f"当前有：{names}。" if names else "这一栏还没有榜。"
+        kinds = board_kind_labels(items, "coding", CODING_BOARD_ORDER)
+        joined = "、".join(kinds) if kinds else "编程与 Agent"
+        return _sections([
+            ("这一栏收什么", [
+                f"编程与 Agent 收的是{joined}的公开排名，不是聊天模型总榜。" + listing,
+                "每一张表用自己的分数排序。WebDev 是人类投票的 Arena 分数，Agent 是任务分数，"
+                "编程智能体指数和 Terminal-Bench 解决率又是另外两套刻度。分数只在同一张表里比大小，不能互相换算。",
+            ]),
+            ("和聊天榜怎么分开看", [
+                "聊天模型的名次在<a href=\"/rank\">模型排名</a>，开放权重在<a href=\"/open\">开源模型排名</a>。"
+                f"这些分数都不能和{joined}换算。同一个名字如果也出现在那些榜上，仍是另一场评测。",
+                "智能体榜上的一行常常是智能体加模型，不要把它直接当成聊天模型总榜里的同一个名字。",
+            ]),
+            ("更新节奏", [
+                "每天 12:00（上海）拉一次。名次或排序用的分数变了，回溯里才会多一个时间点；"
+                "卡片写「来源未变」就是没有新快照。拉取失败的榜继续显示上一份有效行。",
+            ]),
+        ])
+    if group == "image":
+        listing = f"当前有：{names}。" if names else "这一栏还没有榜。"
+        kinds = board_kind_labels(items, "image", IMAGE_BOARD_ORDER)
+        joined = "、".join(kinds) if kinds else "生图与修图"
+        return _sections([
+            ("这一栏收什么", [
+                f"生图与修图收的是{joined}的公开排名，不是聊天模型总榜。" + listing,
+                "Arena 表用人类匿名对比后的分数，Artificial Analysis 表用自己的 Elo。"
+                f"分数只在同一张表里比大小，{joined}之间不能换算，也不能换成视频生成或聊天盲测的分数。",
+            ]),
+            ("和聊天榜、视频榜怎么分开看", [
+                "聊天模型的名次在<a href=\"/rank\">模型排名</a>，视频生成在<a href=\"/video\">视频生成</a>。"
+                f"这些分数都不能和{joined}换算。同一个名字如果也出现在那些榜上，仍是另一场对战。",
+                "票数或出场次数写在表上。次数少时，相邻几分常常落在起伏里，不要当成已经拉开差距。",
+            ]),
+            ("更新节奏", [
+                "每天 12:00（上海）拉一次。名次或排序用的分数变了，回溯里才会多一个时间点；"
                 "卡片写「来源未变」就是没有新快照。拉取失败的榜继续显示上一份有效行。",
             ]),
         ])
@@ -545,6 +684,31 @@ def _video_cross_sentence(boards):
     return "视频生成另有" + "、".join(parts) + "，那些分数不能和这一页换算。"
 
 
+def _page_cross_sentence(boards, page, label):
+    items = [b for b in boards or [] if b.get("page") == page]
+    if not items:
+        return ""
+    parts = []
+    for board in items:
+        other = str(board.get("key") or "")
+        title = escape(str(board.get("title") or other))
+        parts.append(f'<a href="/{escape(page)}/{escape(other)}">{title}</a>')
+    return f"{label}另有" + "、".join(parts) + "，那些分数不能和这一页换算。"
+
+
+def _other_page_sentence(page, key, boards):
+    parts = []
+    for board in boards or []:
+        if board.get("page") != page or board.get("key") == key:
+            continue
+        other = str(board.get("key") or "")
+        title = escape(str(board.get("title") or other))
+        parts.append(f'<a href="/{escape(page)}/{escape(other)}">{title}</a>')
+    if not parts:
+        return ""
+    return "同一栏目的其他表是" + "、".join(parts) + "。那些分数不能和这一页换算。"
+
+
 def _sibling_paragraph(group, key, boards):
     if group == "video":
         labels = dict(VIDEO_BOARD_ORDER)
@@ -552,6 +716,19 @@ def _sibling_paragraph(group, key, boards):
         chat = _chat_arena_sentence(boards, kind)
         others = _other_video_sentence(key, boards)
         return chat + others
+    if group == "coding":
+        labels = dict(CODING_BOARD_ORDER)
+        kind = labels.get(key) or "编程"
+        chat = _chat_arena_sentence(boards, kind)
+        others = _other_page_sentence("coding", key, boards)
+        return chat + others
+    if group == "image":
+        labels = dict(IMAGE_BOARD_ORDER)
+        kind = labels.get(key) or "图像"
+        chat = _chat_arena_sentence(boards, kind)
+        others = _other_page_sentence("image", key, boards)
+        video = _video_cross_sentence(boards)
+        return chat + others + video
     other = "open" if group == "rank" else "rank"
     match = next((b for b in boards or [] if b.get("page") == other and b.get("key") == key), None)
     if not match:
@@ -569,6 +746,8 @@ def _sibling_paragraph(group, key, boards):
         text = f"同一来源在本站还有<a href=\"{href}\">{title}</a>。{extra}"
         if group == "rank":
             text += _video_cross_sentence(boards)
+            text += _page_cross_sentence(boards, "coding", "编程与 Agent")
+            text += _page_cross_sentence(boards, "image", "生图与修图")
         return text
     if key == "artificial-analysis":
         if group == "rank":
@@ -725,6 +904,10 @@ def model_prose(name, hits, aliases=None):
         note = _video_rank_note(hits)
         if note:
             reading.append(note)
+    if "编程与 Agent" in labels and labels - {"编程与 Agent"}:
+        reading.append("编程与 Agent 的名次来自另一场评测，不能和聊天榜或开源榜的名次当成同一套。")
+    if "生图与修图" in labels and labels - {"生图与修图"}:
+        reading.append("生图与修图的名次来自另一场评测，不能和聊天榜、开源榜或视频生成的名次当成同一套。")
     states = {_hit_state(hit) for hit in hits}
     if states == {"same"}:
         reading.append("这些榜最近一次同步都是来源未变，名次仍是上一份快照。")

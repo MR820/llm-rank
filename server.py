@@ -132,11 +132,13 @@ def listen_settings(env=None):
     return host, port, enable_tls, cert, key
 
 SITE = "https://rank.seqandchem.com"
-BLURB = "对照多份公开榜的大模型排名、开源模型排名和视频生成排名，不另算综合名次。每天 12:00（上海）同步，名次变化才记历史快照。"
+BLURB = "对照多份公开榜的大模型排名、开源模型排名、视频生成排名、编程与 Agent 排名和生图与修图排名，不另算综合名次。每天 12:00（上海）同步，名次变化才记历史快照。"
 PAGES = {
     "rank": "模型排名",
     "open": "开源模型排名",
     "video": "视频生成",
+    "coding": "编程与 Agent",
+    "image": "生图与修图",
 }
 BRAND = "榜单跟踪"
 GITHUB_REPO = "https://github.com/MR820/llm-rank"
@@ -218,6 +220,22 @@ DEFAULT_ADS = {
             "id": "open-banner",
             "name": "开源模型排名横幅",
             "where": "开源模型排名栏目页，榜单列表上方",
+            "format": "赞助商名称、一行说明、一个链接",
+            "price": "面议",
+            "ad": None,
+        },
+        {
+            "id": "coding-banner",
+            "name": "编程与 Agent 横幅",
+            "where": "编程与 Agent 栏目页，榜单列表上方",
+            "format": "赞助商名称、一行说明、一个链接",
+            "price": "面议",
+            "ad": None,
+        },
+        {
+            "id": "image-banner",
+            "name": "生图与修图横幅",
+            "where": "生图与修图栏目页，榜单列表上方",
             "format": "赞助商名称、一行说明、一个链接",
             "price": "面议",
             "ad": None,
@@ -382,7 +400,7 @@ def page(title, body, current="", description="", path="/", document_title="", c
 <meta property="og:image" content="{escape(image)}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="{escape(BRAND + '：大模型排名、开源模型排名与视频生成')}">
+<meta property="og:image:alt" content="{escape(BRAND + '：大模型排名、开源模型排名、视频生成、编程与 Agent、生图与修图')}">
 {published_html}
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="{escape(full_title)}">
@@ -542,7 +560,7 @@ def home(data):
             "@context": "https://schema.org",
             "@type": "WebSite",
             "name": BRAND,
-            "alternateName": ["大模型排名", "开源模型排名", "视频生成排名"],
+            "alternateName": ["大模型排名", "开源模型排名", "视频生成排名", "编程与 Agent 排名", "生图与修图排名"],
             "url": SITE,
             "inLanguage": "zh-CN",
             "description": desc,
