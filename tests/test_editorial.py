@@ -418,8 +418,12 @@ def test_blog_post_keeps_article_and_adds_freeze_note():
     assert "这一期只写已经落盘的名次。样例甲在盲测最前。" in html
     assert "不会回改这篇文章" in html
     assert "2026-11-30T13:10:27+08:00" in html
-    assert "2026-11-30 13:10（上海）" in html
+    assert "2026 年 11 月 30 日 13:10（上海）" in html
     assert 'datetime="2026-11-30T13:10:27+08:00"' in html
+    assert "本期速览" in html
+    body = html.split("<body>", 1)[1].split("</body>", 1)[0]
+    assert "seqandchem" not in body.lower()
+    assert ">榜单跟踪<" in body
     assert "2026年第49周：现在最靠前的模型。Arena 前三是样例甲。" in html
     assert_no_source_links(html)
 

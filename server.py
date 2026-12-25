@@ -26,10 +26,10 @@ from common import (
     rfc822,
     score_index,
 )
+from column import render_column
 from editorial import (
     blog_index_description,
     blog_index_prose,
-    blog_post_note,
     board_description,
     board_prose,
     home_description,
@@ -396,7 +396,8 @@ body {{ margin:0; font:15px/1.55 "Iowan Old Style", Palatino, "Songti SC", serif
 header {{ background:var(--card); border-bottom:1px solid var(--line); }}
 .wrap {{ max-width:1080px; margin:0 auto; padding:20px 20px 48px; }}
 .top {{ display:flex; justify-content:space-between; gap:16px; align-items:end; flex-wrap:wrap; }}
-h1 {{ font-size:28px; line-height:1.2; margin:0; letter-spacing:-0.02em; }}
+.top > div:first-child {{ flex:1 1 320px; min-width:0; }}
+h1 {{ font-size:28px; line-height:1.25; margin:0; letter-spacing:-0.02em; text-wrap:pretty; }}
 nav {{ display:flex; gap:8px; flex-wrap:wrap; }}
 nav a {{ text-decoration:none; color:var(--ink); border:1px solid var(--line); padding:6px 12px; border-radius:999px; background:#fff; }}
 nav a.on {{ background:var(--ink); color:#fff; border-color:var(--ink); }}
@@ -409,6 +410,38 @@ p {{ margin:8px 0; }}
 .muted {{ color:var(--muted); }}
 .source {{ border-left:3px solid var(--accent); padding:8px 12px; background:#fff; }}
 a {{ color:var(--accent); }}
+.column {{ max-width:68ch; font-size:16px; line-height:1.75; }}
+.column a {{ color:#7c2d12; text-decoration:underline; text-decoration-color:rgba(124,45,18,.38); text-underline-offset:.16em; text-decoration-thickness:1px; }}
+.column a:hover {{ text-decoration-color:currentColor; }}
+.column-meta, .column-intro {{ color:var(--muted); }}
+.column-meta {{ margin:0 0 10px; font-size:14px; }}
+.column-intro {{ margin:0 0 16px; }}
+.takeaway {{ background:#fff; border:1px solid var(--line); border-left:3px solid var(--accent); padding:12px 16px 6px; margin:0 0 8px; }}
+.takeaway h2 {{ margin:0 0 6px; font-size:13px; letter-spacing:.06em; color:var(--muted); font-weight:600; }}
+.takeaway ul {{ margin:0; padding-left:1.15em; }}
+.takeaway li {{ margin:0 0 6px; }}
+.column-section {{ margin-top:28px; }}
+.column-section > h2 {{ margin:0 0 10px; padding-bottom:6px; border-bottom:1px solid var(--line); font-size:20px; }}
+.column .take {{ margin:0 0 12px; }}
+.rank-block {{ background:#fff; border:1px solid var(--line); padding:12px 14px 8px; margin:12px 0; }}
+.rank-block h3 {{ margin:0 0 6px; font-size:15px; font-weight:600; }}
+.rank-block h3 .muted {{ margin-left:8px; font-weight:400; }}
+.ranks {{ list-style:none; margin:0; padding:0; }}
+.ranks li {{ display:grid; grid-template-columns:minmax(2.2em, auto) 1fr auto; gap:8px 10px; align-items:baseline; padding:7px 0; border-top:1px solid var(--line); }}
+.ranks li:first-child {{ border-top:0; }}
+.place {{ color:var(--muted); font-variant-numeric:tabular-nums; }}
+.who {{ min-width:0; }}
+.score {{ font-variant-numeric:tabular-nums; white-space:nowrap; }}
+.score .muted {{ margin-right:6px; font-size:12px; }}
+.aside, .method, .stale {{ margin:8px 0 4px; font-size:13.5px; line-height:1.65; }}
+.aside, .method {{ color:var(--muted); }}
+.stale {{ color:#9a3412; }}
+.column-foot {{ margin-top:28px; }}
+@media (max-width:640px) {{
+  h1 {{ font-size:24px; }}
+  .ranks li {{ grid-template-columns:minmax(2.2em, auto) 1fr; }}
+  .ranks .score {{ grid-column:2; }}
+}}
 .cards {{ display:grid; grid-template-columns:repeat(auto-fill, minmax(240px, 1fr)); gap:12px; }}
 .card {{ display:block; background:#fff; border:1px solid var(--line); padding:14px; text-decoration:none; color:inherit; }}
 .card strong {{ display:block; margin-bottom:4px; }}
@@ -1542,13 +1575,8 @@ def blog_post(slug):
             path=f"/blog/{slug}",
             robots="noindex",
         ), 404
-    paragraphs = "".join(f"<p>{part}</p>" for part in post.get("paragraphs") or [])
     published = post.get("published") or ""
-    body = (
-        f'<p class="muted">{time_html(published) or escape(published)}</p>{paragraphs}'
-        f'{blog_post_note(published)}'
-        f'<p class="muted"><a href="/blog">全部专栏</a></p>'
-    )
+    body = render_column(post)
     title = post.get("title") or "专栏"
     summary = (post.get("summary") or "").strip()
     if summary and not summary.startswith(title):
