@@ -176,6 +176,29 @@ def display_time(value):
     return local.strftime("%Y-%m-%d %H:%M") + "（上海）"
 
 
+def column_time(value):
+    """Readable Shanghai clock for column prose: 2026 年 12 月 21 日 12:00（上海）."""
+    from datetime import timedelta, timezone
+    dt = _parse_clock(value)
+    if dt is None:
+        return str(value or "").strip()
+    local = dt.astimezone(timezone(timedelta(hours=8)))
+    return f"{local.year} 年 {local.month} 月 {local.day} 日 {local.strftime('%H:%M')}（上海）"
+
+
+_ISO_STAMP = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})"
+)
+
+
+def humanize_stamps(text):
+    """Replace ISO timestamps in already-written copy. Leave other text unchanged."""
+    raw = str(text or "")
+    if not raw:
+        return ""
+    return _ISO_STAMP.sub(lambda match: column_time(match.group(0)), raw)
+
+
 _MACHINE_STAMP = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$"
 )

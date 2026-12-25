@@ -3,7 +3,7 @@
 
 from html import escape
 
-from common import display_time, parse_rank_value, score_index
+from common import column_time, display_time, parse_rank_value, score_index
 
 # How to read each board. No scores, ranks, or history — those are filled from rows.
 BOARD_GUIDE = {
@@ -809,6 +809,6 @@ def blog_post_note(published):
     if not text:
         return ""
     return (
-        f'<p class="muted">这一期定稿于 {escape(display_time(text))}。'
+        f'<p class="muted">这一期定稿于 {escape(column_time(text))}。'
         "之后每天中午的同步不会回改这篇文章；当天之后的名次以各榜页为准。</p>"
     )
