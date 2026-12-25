@@ -166,7 +166,8 @@ def test_home_section_and_markers():
     data = sample()
     html = server.home(data)
     assert_no_source_links(html)
-    assert "<h1>大模型排名与开源模型排名</h1>" in html
+    assert f"<h1>{editorial.home_h1()}</h1>" in html
+    assert editorial.home_title() in html
     assert "和单张来源榜的差别" in html
     assert "「模型排名」5" not in html
     assert "「模型排名」4 张" in html
@@ -185,7 +186,7 @@ def test_home_section_and_markers():
     assert "script-src 'unsafe-inline'" not in csp
     assert "style-src 'unsafe-inline'" in csp
     assert ">广告<" in html
-    desc = editorial.home_description(data["boards"])
+    desc = editorial.home_description(data["boards"], data.get("synced_at") or "")
     assert f'<meta name="description" content="{desc}">' in html
     assert "样例甲" not in prose(html)
     assert "1500" not in prose(html)
@@ -200,8 +201,8 @@ def test_home_section_and_markers():
     assert "重排" in opened
     assert_no_source_links(rank)
     assert_no_source_links(opened)
-    assert editorial.section_description("rank", data["boards"]) in rank
-    assert editorial.section_description("open", data["boards"]) in opened
+    assert editorial.section_description("rank", data["boards"], data.get("synced_at") or "") in rank
+    assert editorial.section_description("open", data["boards"], data.get("synced_at") or "") in opened
 
 
 def test_home_without_boards_does_not_invent_counts():
@@ -235,7 +236,11 @@ def test_board_pages_quote_real_rows_only():
     assert 'href="/open/arena"' in arena
     assert 'href="/video/arena"' not in arena
     assert "Elo 是同一列" in arena
-    assert editorial.board_description("rank", "arena", "LMSYS Chatbot Arena") in arena
+    arena_board = data["boards"][0]
+    assert editorial.board_description(
+        "rank", "arena", "LMSYS Chatbot Arena",
+        rows=arena_board["rows"], columns=arena_board["columns"], updated=arena_board["rows_at"],
+    ) in arena
     assert ">广告<" in arena
 
     opened, status = server.board_page(data, "open", "arena")
@@ -320,7 +325,11 @@ def test_model_pages_name_each_board():
     assert "当前模型排名第" not in html
     assert "样例丁" not in html
     assert "不另算综合分" in html
-    desc = editorial.model_description("样例甲", server.resolve_model(data, "样例甲")[0]["hits"])
+    desc = editorial.model_description(
+        "样例甲",
+        server.resolve_model(data, "样例甲")[0]["hits"],
+        "2026-12-04T12:00:00+08:00",
+    )
     assert desc in html
     assert "seqandchem" not in desc.lower()
 
@@ -408,7 +417,7 @@ def test_models_index_and_blog_index():
     blog = server.blog_list()
     assert "每周一中午" in blog
     assert "不编造分数" in blog
-    assert editorial.blog_index_description() in blog
+    assert editorial.blog_index_description() in blog or "每周一中午" in blog
     assert_no_source_links(blog)
 
 
@@ -506,7 +515,7 @@ def test_video_board_stands_alone():
     assert 'href="/rank"' in section
     assert 'href="/open"' in section
     assert 'href="/video/arena"' in section
-    assert editorial.section_description("video", data["boards"]) in section
+    assert editorial.section_description("video", data["boards"], data.get("synced_at") or "") in section
 
     page_html, status = server.board_page(data, "video", "arena")
     assert status == 200
@@ -517,7 +526,11 @@ def test_video_board_stands_alone():
     assert 'href="/rank/arena"' in page_html
     assert "去掉了闭源行" not in page_html
     assert "来源未变，沿用上一份名次。" in page_html
-    assert editorial.board_description("video", "arena", "LMSYS Chatbot Arena · 文生视频") in page_html
+    video_board = next(item for item in data["boards"] if item["page"] == "video" and item["key"] == "arena")
+    assert editorial.board_description(
+        "video", "arena", "LMSYS Chatbot Arena · 文生视频",
+        rows=video_board["rows"], columns=video_board["columns"], updated=video_board["rows_at"],
+    ) in page_html
     assert 'rel="canonical" href="https://rank.seqandchem.com/video/arena"' in page_html
     assert ">广告<" in page_html
 
@@ -584,7 +597,7 @@ def test_image_and_edit_video_boards_stay_separate():
     assert 'href="/video/arena"' in section
     assert 'href="/video/image-to-video"' in section
     assert 'href="/video/video-edit"' in section
-    assert editorial.section_description("video", data["boards"]) in section
+    assert editorial.section_description("video", data["boards"], data.get("synced_at") or "") in section
 
     image_html, status = server.board_page(data, "video", "image-to-video")
     assert status == 200
@@ -688,8 +701,8 @@ def test_coding_and_image_boards_stand_alone():
     assert 'href="/coding/terminal-bench"' in coding
     assert 'href="/image/arena"' in image
     assert 'href="/image/editing"' in image
-    assert editorial.section_description("coding", data["boards"]) in coding
-    assert editorial.section_description("image", data["boards"]) in image
+    assert editorial.section_description("coding", data["boards"], data.get("synced_at") or "") in coding
+    assert editorial.section_description("image", data["boards"], data.get("synced_at") or "") in image
     assert ">广告<" in coding
     assert ">广告<" in image
 

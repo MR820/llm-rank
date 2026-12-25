@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """One site, a separate page for each tracked leaderboard."""
 
+import hashlib
 import ipaddress
 import json
 import os
@@ -8,6 +9,7 @@ import re
 import ssl
 import urllib.parse
 from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime, parsedate_to_datetime
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -28,23 +30,39 @@ from common import (
 )
 from column import render_column
 from editorial import (
+    BLOG_H1,
+    HOME_H1,
+    MODELS_H1,
     blog_index_description,
     blog_index_prose,
+    blog_post_description,
+    blog_post_title,
+    blog_title,
     board_description,
     board_prose,
+    board_title,
+    faq_html,
+    faq_items,
     home_description,
+    home_h1,
     home_prose,
+    home_title,
     model_description,
     model_prose,
+    model_title,
+    models_title,
     retired_model_description,
     retired_model_prose,
+    related_boards_html,
     models_description,
     models_letter_description,
     models_letter_prose,
     models_letter_title,
     models_prose,
     section_description,
+    section_h1,
     section_prose,
+    section_title,
 )
 
 DATA = Path("/var/lib/llm-rank/boards.json")
@@ -330,6 +348,58 @@ def json_ld_scripts(*blocks):
     return "".join(parts)
 
 
+def faq_ld(items):
+    rows = [(q, a) for q, a in (items or []) if q and a]
+    if not rows:
+        return None
+    return {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "mainEntity": [
+            {
+                "@type": "Question",
+                "name": question,
+                "acceptedAnswer": {"@type": "Answer", "text": answer},
+            }
+            for question, answer in rows
+        ],
+    }
+
+
+def ranked_item_list(name, desc, url, rows, columns):
+    cols = list(columns or [])
+    model_at = next((i for i, col in enumerate(cols) if col == "模型"), None)
+    rank_at = next((i for i, col in enumerate(cols) if col in ("排名", "总榜名次")), None)
+    elements = []
+    if model_at is not None:
+        for index, row in enumerate(rows or [], 1):
+            if model_at >= len(row):
+                continue
+            model = str(row[model_at]).strip()
+            if not model:
+                continue
+            position = index
+            if rank_at is not None and rank_at < len(row):
+                parsed = parse_rank_value(row[rank_at])
+                if isinstance(parsed, int):
+                    position = parsed
+            elements.append({
+                "@type": "ListItem",
+                "position": position,
+                "name": model,
+                "url": SITE + "/model/" + urllib.parse.quote(model_slug(model)),
+            })
+    return {
+        "@type": "ItemList",
+        "name": name,
+        "description": desc,
+        "url": url,
+        "itemListOrder": "https://schema.org/ItemListOrderAscending",
+        "numberOfItems": len(elements),
+        "itemListElement": elements,
+    }
+
+
 def time_html(value):
     """Visible Shanghai time plus a machine-readable datetime attribute."""
     raw = str(value or "").strip()
@@ -406,6 +476,7 @@ def page(title, body, current="", description="", path="/", document_title="", c
 <meta name="twitter:title" content="{escape(full_title)}">
 <meta name="twitter:description" content="{escape(desc)}">
 <meta name="twitter:image" content="{escape(image)}">
+<meta name="twitter:image:alt" content="{escape(BRAND + '：大模型排名、开源模型排名、视频生成、编程与 Agent、生图与修图')}">
 {ld_html}
 <style>
 :root {{ color-scheme: light; --ink:#1c1917; --muted:#57534e; --line:#e7e5e4; --bg:#fafaf9; --card:#fff; --accent:#9a3412; }}
@@ -424,6 +495,7 @@ nav a.on {{ background:var(--ink); color:#fff; border-color:var(--ink); }}
 h2 {{ font-size:20px; margin:28px 0 8px; }}
 .prose {{ max-width:68ch; }}
 .prose h2 {{ font-size:18px; margin-top:22px; }}
+.prose h3 {{ font-size:16px; margin:16px 0 4px; }}
 p {{ margin:8px 0; }}
 .muted {{ color:var(--muted); }}
 .source {{ border-left:3px solid var(--accent); padding:8px 12px; background:#fff; }}
@@ -492,7 +564,7 @@ footer {{ margin-top:28px; color:var(--muted); font-size:13px; }}
 <div class="wrap">
 {crumb_html}
 {body}
-<footer>每天 12:00（上海）同步一次。分数只来自各网站当次公开数据，同步失败的页面不会填入猜测名次。广告单独标明，不进入排名。<a href="/models">按模型查看</a> · <a href="/advertise">广告合作</a> · <a href="{escape(GITHUB_REPO)}">源码</a></footer>
+<footer>每天 12:00（上海）同步一次。分数只来自各网站当次公开数据，同步失败的页面不会填入猜测名次。广告单独标明，不进入排名。<a href="/models">按模型查看</a> · <a href="/blog">专栏</a> · <a href="/feed.xml">RSS</a> · <a href="/advertise">广告合作</a> · <a href="{escape(GITHUB_REPO)}">源码</a></footer>
 </div>
 </body>
 </html>"""
@@ -544,27 +616,33 @@ def home(data):
                 f'<span class="muted">{escape(state)}</span></a>'
             )
         blocks.append(f"<h2>{escape(label)}</h2><div class='cards'>{''.join(cards)}</div>")
-    desc = home_description(data.get("boards") or [])
+    desc = home_description(data.get("boards") or [], data.get("synced_at") or "")
+    faq = faq_items()
     body = (
         home_prose(data.get("boards") or [], data.get("synced_at") or "")
         + f"<p class='muted'>{synced}</p>"
         + render_slot("home-banner")
         + "".join(blocks)
+        + faq_html(faq)
     )
     return page(
-        "大模型排名与开源模型排名",
+        home_h1(),
         body,
         description=desc,
         path="/",
-        ld={
-            "@context": "https://schema.org",
-            "@type": "WebSite",
-            "name": BRAND,
-            "alternateName": ["大模型排名", "开源模型排名", "视频生成排名", "编程与 Agent 排名", "生图与修图排名"],
-            "url": SITE,
-            "inLanguage": "zh-CN",
-            "description": desc,
-        },
+        document_title=home_title(),
+        ld=[
+            {
+                "@context": "https://schema.org",
+                "@type": "WebSite",
+                "name": BRAND,
+                "alternateName": ["大模型排名", "开源模型排名", "视频生成排名", "编程与 Agent 排名", "生图与修图排名"],
+                "url": SITE,
+                "inLanguage": "zh-CN",
+                "description": desc,
+            },
+            faq_ld(faq),
+        ],
     )
 
 
@@ -584,16 +662,18 @@ def section(data, key):
             f'<strong>{escape(b["title"])}</strong>'
             f'<span class="muted">{escape(detail)}</span></a>'
         )
-    desc = section_description(key, data.get("boards") or [])
+    desc = section_description(key, data.get("boards") or [], data.get("synced_at") or "")
+    faq = faq_items(key)
     body = (
         section_prose(key, data.get("boards") or [])
         + render_slot(f"{key}-banner")
         + f"<div class='cards'>{''.join(cards)}</div>"
+        + faq_html(faq)
     )
     ld = {
         "@context": "https://schema.org",
         "@type": "CollectionPage",
-        "name": label,
+        "name": section_h1(key),
         "url": SITE + f"/{key}",
         "inLanguage": "zh-CN",
         "description": desc,
@@ -614,13 +694,14 @@ def section(data, key):
         },
     }
     return page(
-        label,
+        section_h1(key),
         body,
         key,
         description=desc,
         path=f"/{key}",
+        document_title=section_title(key),
         crumbs=[("/", "首页"), (f"/{key}", label)],
-        ld=ld,
+        ld=[ld, faq_ld(faq)],
     )
 
 
@@ -840,6 +921,8 @@ def board_page(data, group, key, snap=""):
         failed=bool((not viewing) and (b.get("kept_previous") or b.get("error"))),
         boards=data.get("boards") or [],
     )
+    related = related_boards_html(group, key, data.get("boards") or [])
+    heading = board_title(group, key, b.get("title") or "")
     body = f"""
 <p class="muted"><a href="/{escape(group)}">{escape(label)}</a></p>
 <div class="source">
@@ -853,35 +936,29 @@ def board_page(data, group, key, snap=""):
 {render_slot("board-banner")}
 <p class="muted">{marked_time("记录时间：", shown.get("at") or rows_as_of(shown if viewing else b) or "")} · {len(rows)} 行</p>
 {compared}{note}{err}{table}
+{related}
 """
-    desc = board_description(group, key, b.get("title") or "")
-    names = []
-    if model_col is not None:
-        for row in rows[:10]:
-            if model_col < len(row) and str(row[model_col]).strip():
-                names.append(str(row[model_col]).strip())
+    updated = shown.get("at") or rows_as_of(shown if viewing else b) or ""
+    desc = board_description(group, key, b.get("title") or "", rows=rows, columns=cols, updated=updated)
     canon = indexable_board_path(b, data.get("boards") or [])
     ld = {
         "@context": "https://schema.org",
-        "@type": "ItemList",
-        "name": f"{b['title']} 排名",
-        "description": desc,
+        "@type": "CollectionPage",
+        "name": heading,
         "url": SITE + canon,
-        "itemListOrder": "https://schema.org/ItemListOrderAscending",
-        "numberOfItems": len(names),
-        "itemListElement": [
-            {"@type": "ListItem", "position": i, "name": name, "url": SITE + "/model/" + urllib.parse.quote(model_slug(name))}
-            for i, name in enumerate(names, 1)
-        ],
+        "inLanguage": "zh-CN",
+        "description": desc,
+        "isPartOf": {"@type": "WebSite", "name": BRAND, "url": SITE},
+        "mainEntity": ranked_item_list(f"{heading}", desc, SITE + canon, rows, cols),
     }
     return page(
-        b["title"],
+        heading,
         body,
         group,
         description=desc,
         path=f"/{group}/{key}",
-        document_title=f"{b['title']} 排名",
-        crumbs=[("/", "首页"), (f"/{group}", label), (f"/{group}/{key}", b["title"])],
+        document_title=heading,
+        crumbs=[("/", "首页"), (f"/{group}", label), (f"/{group}/{key}", heading)],
         robots="noindex,follow" if snap else "",
         ld=ld,
         canonical_path=canon,
@@ -1027,14 +1104,15 @@ def models_page(data):
             f'<span class="muted">{len(items)} 个，例如 {escape(examples)}{more}</span></a>'
         )
     listing = f"<nav class='cards' aria-label=\"按首字\">{''.join(cards)}</nav>" if cards else ""
-    desc = models_description(count, len(groups))
+    desc = models_description(count, len(groups), data.get("synced_at") or "")
     body = models_prose(count, len(groups)) + listing
     return page(
-        "按模型查看排名",
+        MODELS_H1,
         body,
         current="models",
         description=desc,
         path="/models",
+        document_title=models_title(),
         crumbs=[("/", "首页"), ("/models", "按模型查看")],
         ld={
             "@context": "https://schema.org",
@@ -1119,7 +1197,7 @@ def models_bucket_page(data, token):
     ), 200
 
 
-_HISTORY_PAGE_RE = re.compile(r"^(rank|open|video)$")
+_HISTORY_PAGE_RE = re.compile(r"^(rank|open|video|coding|image)$")
 _HISTORY_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,48}$")
 _SNAPSHOT_ID_RE = re.compile(r"^\d{8}T\d{6}$")
 _MODEL_SLUG_RE = re.compile(r"^[0-9a-z\u4e00-\u9fff.+_-]{1,96}$")
@@ -1370,7 +1448,22 @@ def model_page(data, slug):
             for item in sorted(related, key=lambda item: item["name"].lower())
         )
         related_html = f"<p>相关名称（分数不并进这一页）：{links}</p>"
-    desc = model_description(name, rec["hits"])
+    stamps = []
+    for hit in rec["hits"]:
+        board = next(
+            (
+                item
+                for item in data.get("boards") or []
+                if item.get("page") == hit.get("page") and item.get("key") == hit.get("key")
+            ),
+            None,
+        )
+        if board:
+            stamps.append(rows_as_of(board) or board.get("fetched_at") or "")
+    updated = max((stamp for stamp in stamps if stamp), default=data.get("synced_at") or "")
+    desc = model_description(name, rec["hits"], updated)
+    columns_html = columns_mentioning_html(name, rec.get("slug") or slug, rec.get("display_names") or [])
+    heading = model_title(name)
     body = f"""
 {model_prose(name, rec["hits"], also)}
 <div class="table-wrap"><table>
@@ -1378,12 +1471,13 @@ def model_page(data, slug):
 <tbody>{''.join(rows)}</tbody>
 </table></div>
 {related_html}
+{columns_html}
 <p class="muted"><a href="{escape(bucket_href(model_bucket(name)))}">{escape(models_letter_title(model_bucket(name)))}</a> · <a href="/models">全部模型</a></p>
 """
     ld = {
         "@context": "https://schema.org",
         "@type": "WebPage",
-        "name": f"{name} 排名",
+        "name": heading,
         "url": SITE + f"/model/{rec['slug']}",
         "inLanguage": "zh-CN",
         "description": desc,
@@ -1403,11 +1497,12 @@ def model_page(data, slug):
         },
     }
     return page(
-        f"{name} 排名",
+        heading,
         body,
         current="models",
         description=desc,
         path=f"/model/{rec['slug']}",
+        document_title=heading,
         crumbs=[("/", "首页"), ("/models", "按模型查看"), (f"/model/{rec['slug']}", name)],
         ld=ld,
     ), 200
@@ -1444,6 +1539,7 @@ def rss_feed(data):
             post.get("summary") or "",
             rfc822(published),
         ))
+    seen_board_links = set()
     for board in data.get("boards") or []:
         cols = board.get("columns") or []
         rows = board.get("rows") or []
@@ -1453,8 +1549,11 @@ def rss_feed(data):
             for row in rows[:3]:
                 if name_at < len(row):
                     top.append(str(row[name_at]))
-        link = f"{SITE}/{board.get('page')}/{board.get('key')}"
-        title = f"{board.get('title')} 排名"
+        link = SITE + indexable_board_path(board, data.get("boards") or [])
+        if link in seen_board_links:
+            continue
+        seen_board_links.add(link)
+        title = board_title(board.get("page") or "", board.get("key") or "", board.get("title") or "")
         summary = "、".join(top)
         if summary:
             summary = "前三名：" + summary
@@ -1464,7 +1563,7 @@ def rss_feed(data):
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"><channel>'
-        "<title>大模型排名</title>"
+        f"<title>{escape(BRAND)}</title>"
         f"<link>{SITE}/</link>"
         f'<atom:link href="{SITE}/feed.xml" rel="self" type="application/rss+xml"/>'
         "<language>zh-CN</language>"
@@ -1500,6 +1599,7 @@ def sitemap_xml(data):
     for item in posts:
         add(f"{SITE}/blog/{item['slug']}", item.get("published") or "")
     add(SITE + "/models", data.get("synced_at") or "")
+    add(SITE + "/feed.xml", data.get("synced_at") or (posts[0]["published"] if posts else ""))
     for bucket, _items in grouped_models(data):
         add(SITE + bucket_href(bucket), data.get("synced_at") or "")
     for rec in model_index(data).values():
@@ -1552,6 +1652,38 @@ def load_post(slug):
         return None
 
 
+def _post_blob(post):
+    try:
+        return json.dumps(post or {}, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return ""
+
+
+def columns_mentioning_html(name, slug, aliases=None):
+    needles = []
+    for item in [name, slug, *(aliases or [])]:
+        text = str(item or "").strip()
+        if text and text not in needles:
+            needles.append(text)
+    href_slug = "/model/" + urllib.parse.quote(str(slug or ""))
+    hits = []
+    for item in load_post_index():
+        post_slug = item.get("slug") or ""
+        if not re.fullmatch(r"\d{4}-w\d{2}", post_slug):
+            continue
+        post = load_post(post_slug) or item
+        blob = _post_blob(post)
+        if href_slug in blob or any(needle in blob for needle in needles if len(needle) >= 2):
+            hits.append(item)
+    if not hits:
+        return ""
+    links = "、".join(
+        f'<a href="/blog/{escape(item.get("slug") or "")}">{escape(item.get("title") or item.get("slug") or "")}</a>'
+        for item in hits[:6]
+    )
+    return f'<p>提到这个名字的每周专栏：{links}</p>'
+
+
 def blog_list():
     posts = load_post_index()
     cards = []
@@ -1562,14 +1694,16 @@ def blog_list():
             f'<span class="muted">{escape(display_time(item.get("published") or ""))} · {escape(item.get("summary") or "")}</span></a>'
         )
     card_html = f"<div class='cards'>{''.join(cards)}</div>" if cards else ""
-    desc = blog_index_description()
+    latest = posts[0].get("published") if posts else ""
+    desc = blog_index_description(len(posts), latest)
     body = blog_index_prose(len(posts)) + card_html
     return page(
-        "专栏",
+        BLOG_H1,
         body,
         current="blog",
         description=desc,
         path="/blog",
+        document_title=blog_title(),
         crumbs=[("/", "首页"), ("/blog", "专栏")],
         ld={
             "@context": "https://schema.org",
@@ -1596,11 +1730,8 @@ def blog_post(slug):
     published = post.get("published") or ""
     body = render_column(post)
     title = post.get("title") or "专栏"
-    summary = (post.get("summary") or "").strip()
-    if summary and not summary.startswith(title):
-        description = f"{title}。{summary}"
-    else:
-        description = summary or title
+    description = blog_post_description(title, post.get("summary") or "", published)
+    heading = blog_post_title(title)
     ld = {
         "@context": "https://schema.org",
         "@type": "BlogPosting",
@@ -1622,6 +1753,7 @@ def blog_post(slug):
         current="blog",
         description=description,
         path=f"/blog/{slug}",
+        document_title=heading,
         crumbs=[("/", "首页"), ("/blog", "专栏"), (f"/blog/{slug}", post.get("title") or slug)],
         ld=ld,
         og_type="article",
@@ -1769,6 +1901,54 @@ def cache_for(path, status, ctype):
     return "public, max-age=120"
 
 
+def http_date(stamp):
+    if stamp is None:
+        return ""
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return format_datetime(stamp.astimezone(timezone.utc), usegmt=True)
+
+
+def validators_for(path, body, status):
+    if status >= 400 or not body:
+        return []
+    headers = [("ETag", '"' + hashlib.sha256(body).hexdigest()[:16] + '"')]
+    stamp = None
+    clean = (path or "/").rstrip("/") or "/"
+    if clean == "/og.png":
+        try:
+            stamp = datetime.fromtimestamp(OG_IMAGE_PATH.stat().st_mtime, timezone.utc)
+        except OSError:
+            stamp = None
+    elif DATA.exists():
+        try:
+            stamp = datetime.fromtimestamp(DATA.stat().st_mtime, timezone.utc)
+        except OSError:
+            stamp = None
+    if stamp is not None:
+        headers.append(("Last-Modified", http_date(stamp)))
+    return headers
+
+
+def not_modified(request_headers, response_headers):
+    headers = {key.lower(): value for key, value in response_headers}
+    inm = ""
+    ims = ""
+    if request_headers is not None:
+        inm = str(request_headers.get("If-None-Match") or "").strip()
+        ims = str(request_headers.get("If-Modified-Since") or "").strip()
+    etag = headers.get("etag") or ""
+    if etag and inm and inm == etag:
+        return True
+    last_mod = headers.get("last-modified") or ""
+    if last_mod and ims:
+        try:
+            return parsedate_to_datetime(ims) >= parsedate_to_datetime(last_mod)
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return False
+    return False
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "rank"
     sys_version = ""
@@ -1808,6 +1988,17 @@ class Handler(BaseHTTPRequestHandler):
         for key, value in extra_headers:
             headers = [(k, v) for k, v in headers if k.lower() != key.lower()]
             headers.append((key, value))
+        for key, value in validators_for(clean, body, status):
+            headers = [(k, v) for k, v in headers if k.lower() != key.lower()]
+            headers.append((key, value))
+        if status == 200 and not_modified(getattr(self, "headers", None), headers):
+            self.send_response(304)
+            self.send_header("Connection", "close")
+            for key, value in headers:
+                if key.lower() in {"etag", "last-modified", "cache-control"}:
+                    self.send_header(key, value)
+            self.end_headers()
+            return
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -1860,6 +2051,7 @@ class Handler(BaseHTTPRequestHandler):
                 "Allow: /\n"
                 "Disallow: /healthz\n"
                 "Disallow: /readyz\n"
+                "Disallow: /advertise\n"
                 "Sitemap: https://rank.seqandchem.com/sitemap.xml\n"
             )
             return 200, "text/plain; charset=utf-8", text.encode(), ()

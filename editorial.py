@@ -3,7 +3,7 @@
 
 from html import escape
 
-from common import column_time, display_time, parse_rank_value, score_index
+from common import column_time, display_time, lastmod_day, parse_rank_value, score_index
 
 # How to read each board. No scores, ranks, or history — those are filled from rows.
 BOARD_GUIDE = {
@@ -174,6 +174,126 @@ IMAGE_BOARD_ORDER = (
     ("editing", "图像编辑指数"),
 )
 
+HOME_TITLE = "大模型排名：Arena、开源、视频、编程与生图"
+HOME_H1 = "大模型排名与公开榜对照"
+
+SECTION_TITLE = {
+    "rank": "大模型排名：Arena、Artificial Analysis、LiveBench、Epoch",
+    "open": "开源模型排名：Hugging Face 与开放权重",
+    "video": "AI 视频生成排名：文生视频、图生视频与视频编辑",
+    "coding": "编程与 Agent 排名：WebDev、智能体与 Terminal-Bench",
+    "image": "AI 生图排名：文生图与图像编辑",
+}
+SECTION_H1 = {
+    "rank": "大模型排名",
+    "open": "开源模型排名",
+    "video": "视频生成排名",
+    "coding": "编程与 Agent 排名",
+    "image": "生图与修图排名",
+}
+MODELS_TITLE = "大模型排名查询：按模型查看各榜名次"
+MODELS_H1 = "按模型查看排名"
+BLOG_TITLE = "大模型排名每周专栏"
+BLOG_H1 = "每周专栏"
+
+BOARD_TITLE = {
+    ("rank", "arena"): "Arena 大模型盲测排名",
+    ("rank", "artificial-analysis"): "Artificial Analysis 智力指数排名",
+    ("rank", "huggingface"): "Hugging Face Open LLM 开源评测排名",
+    ("rank", "livebench"): "LiveBench 大模型综合分排名",
+    ("rank", "epoch"): "Epoch ECI 能力指数排名",
+    ("video", "arena"): "Arena 文生视频排名",
+    ("video", "image-to-video"): "Arena 图生视频排名",
+    ("video", "video-edit"): "Arena 视频编辑排名",
+    ("coding", "webdev"): "Arena WebDev 编程排名",
+    ("coding", "agent"): "Arena Agent 智能体排名",
+    ("coding", "artificial-analysis"): "Artificial Analysis 编程智能体排名",
+    ("coding", "terminal-bench"): "Terminal-Bench 解决率排名",
+    ("image", "arena"): "Arena 文生图排名",
+    ("image", "image-edit"): "Arena 图像编辑排名",
+    ("image", "artificial-analysis"): "Artificial Analysis 文生图 Elo 排名",
+    ("image", "editing"): "Artificial Analysis 图像编辑 Elo 排名",
+    ("open", "artificial-analysis"): "Artificial Analysis 开源智力指数排名",
+    ("open", "arena"): "Arena 开源模型盲测排名",
+    ("open", "open-weights"): "The Open Weights 开源智力指数排名",
+    ("open", "benchlm"): "BenchLM 开源综合分排名",
+    ("open", "onyx"): "Onyx 开源基准均值排名",
+    ("open", "opencompass"): "OpenCompass 司南开源平均分排名",
+    ("open", "huggingface"): "Hugging Face 开源评测排名",
+}
+
+HOME_FAQ = (
+    (
+        "这些公开榜会合成一个总排名吗？",
+        "不会。每张榜的分数只在自己的表里比大小。模型页只把各榜已经列出的名次并排，不另算综合分。",
+    ),
+    (
+        "榜单多久更新一次？",
+        "每天 12:00（上海）同步。一张榜只有名次或排序用的分数相对上一份有变化，才写入新的历史快照。",
+    ),
+    (
+        "开源模型排名和模型排名有什么差别？",
+        "模型排名收各来源总榜，闭源和开放权重都在。开源模型排名只留开放权重；有的页保留总榜原名次，有的页在子集里重排。",
+    ),
+    (
+        "视频、编程和生图的分数能和聊天盲测换算吗？",
+        "不能。文生视频、WebDev、文生图等专项榜各自是另一场评测，分数不能换成 Arena 聊天 Elo 或智力指数。",
+    ),
+)
+
+SECTION_FAQ = {
+    "rank": (
+        (
+            "模型排名里的分数能互相换算吗？",
+            "不能。Arena Elo、智力指数、LiveBench 综合分和 Epoch 能力指数测的不是一件事，只在同一张表里比大小。",
+        ),
+        (
+            "为什么 Hugging Face 在开源栏目还有一页？",
+            "那是同一张自动评测表的另一入口，规范地址是开源栏目页。两页行数据相同时，不另算一套分数。",
+        ),
+    ),
+    "open": (
+        (
+            "开源页的第 1 名为什么有时不是总榜第 1 名？",
+            "有的页去掉闭源行后仍保留总榜原名次，有的页在开放权重子集里重排。先看该页说明，再比较名次。",
+        ),
+        (
+            "开源榜和模型排名能直接比第几名吗？",
+            "不能直接比。先分清那张榜是保留原名次、子集重排，还是和模型排名同一张表。",
+        ),
+    ),
+    "video": (
+        (
+            "文生视频、图生视频和视频编辑能合成一张榜吗？",
+            "不能。三张表各自用人类匿名对比打分，分数不能互相换算，也不能换成聊天盲测的分数。",
+        ),
+        (
+            "票数少的相邻名次能当成已经拉开差距吗？",
+            "不要。票数写在表上。票数少时，相邻几分常常落在投票起伏里。",
+        ),
+    ),
+    "coding": (
+        (
+            "WebDev、Agent 和 Terminal-Bench 能互相换算吗？",
+            "不能。WebDev 是人类投票的 Arena 分数，Agent 是任务分数，编程智能体指数和解决率又是另外两套刻度。",
+        ),
+        (
+            "智能体榜上的一行就是聊天模型总榜里的同一个名字吗？",
+            "不一定。智能体榜上的一行常常是智能体加模型，不要直接当成聊天模型总榜里的同一个名字。",
+        ),
+    ),
+    "image": (
+        (
+            "Arena 文生图和 Artificial Analysis 文生图是同一场对战吗？",
+            "不是。两边都有自己的分数，不能换算。图像编辑和文生图也不是同一场对战。",
+        ),
+        (
+            "生图分数能和视频生成或聊天盲测换算吗？",
+            "不能。生图与修图的分数只在各自那一页里比，不能换成聊天盲测或视频生成的分数。",
+        ),
+    ),
+}
+
 
 def video_kind_labels(boards):
     """Labels for video boards actually present, in VIDEO_BOARD_ORDER."""
@@ -194,51 +314,159 @@ def board_kind_labels(boards, page, order):
     return [label for key, label in order if key in present]
 
 
-def home_description(boards):
-    if not boards:
-        return "对照多份公开榜的大模型排名、开源模型排名、视频生成排名、编程与 Agent 排名和生图与修图排名。数据尚未同步；每天 12:00（上海）拉取，失败不填猜测名次。"
-    return "对照多份公开榜的大模型排名、开源模型排名、视频生成排名、编程与 Agent 排名和生图与修图排名，不另算综合名次。每天 12:00（上海）同步，名次变化才记历史快照。"
+def _day(value):
+    return lastmod_day(value)
 
 
-def section_description(group, boards):
-    items = [b for b in boards or [] if b.get("page") == group]
-    count = len(items)
-    if group == "rank":
-        return f"模型排名按来源分开，当前 {count} 张，闭源与开放权重都在。各榜分数不能换算。每天中午同步，名次变化才留快照。"
-    if group == "open":
-        return f"开源模型排名当前 {count} 张，只留开放权重。有的页保留总榜原名次，有的页在子集里重排。每天中午同步。"
-    if group == "video":
-        kinds = video_kind_labels(items)
-        what = "、".join(kinds) if kinds else "视频"
-        return f"视频生成当前 {count} 张，收录{what}的公开名次，不能和聊天榜或开源榜的分数换算。每天中午同步，名次变化才留快照。"
-    if group == "coding":
-        kinds = board_kind_labels(items, "coding", CODING_BOARD_ORDER)
-        what = "、".join(kinds) if kinds else "编程与 Agent"
-        return f"编程与 Agent 当前 {count} 张，收录{what}的公开名次，不能和聊天榜或开源榜的分数换算。每天中午同步，名次变化才留快照。"
-    if group == "image":
-        kinds = board_kind_labels(items, "image", IMAGE_BOARD_ORDER)
-        what = "、".join(kinds) if kinds else "生图与修图"
-        return f"生图与修图当前 {count} 张，收录{what}的公开名次，不能和聊天榜、视频榜的分数换算。每天中午同步，名次变化才留快照。"
-    return "公开榜名次。每天 12:00（上海）同步，名次变化才记历史快照。"
+def top_model_names(board, n=3):
+    cols = list((board or {}).get("columns") or [])
+    if "模型" not in cols:
+        return []
+    index = cols.index("模型")
+    names = []
+    for row in (board or {}).get("rows") or []:
+        if index >= len(row):
+            continue
+        name = str(row[index]).strip()
+        if name and name not in names:
+            names.append(name)
+        if len(names) >= n:
+            break
+    return names
 
 
-def board_description(group, key, title):
-    text = BOARD_DESC.get((group, key))
+def _fresh_bits(updated="", tops=None, count=0):
+    bits = []
+    names = [str(name).strip() for name in (tops or []) if str(name).strip()]
+    if names:
+        bits.append("当前第一是 " + names[0])
+    if count:
+        bits.append(f"共 {count} 张")
+    day = _day(updated)
+    if day:
+        bits.append("更新于 " + day)
+    return bits
+
+
+def _with_fresh(base, updated="", tops=None, count=0):
+    text = (base or "").strip()
+    extra = _fresh_bits(updated, tops, count)
+    if not extra:
+        return text
+    if text and not text.endswith("。"):
+        text += "。"
+    return text + "，".join(extra) + "。"
+
+
+def home_title():
+    return HOME_TITLE
+
+
+def home_h1():
+    return HOME_H1
+
+
+def section_title(group):
+    return SECTION_TITLE.get(group) or SECTION_H1.get(group) or group
+
+
+def section_h1(group):
+    return SECTION_H1.get(group) or group
+
+
+def board_title(group, key, title=""):
+    text = BOARD_TITLE.get((group, key))
     if text:
         return text
     name = (title or key or "这一页").strip()
-    return f"{name}：该来源的公开名次。名次或排序用的分数有变化才记快照，不与其他榜换算。"
+    return f"{name} 排名"
 
 
-def models_description(count, groups=0):
+def models_title():
+    return MODELS_TITLE
+
+
+def blog_title():
+    return BLOG_TITLE
+
+
+def blog_post_title(title):
+    text = (title or "专栏").strip() or "专栏"
+    if text.startswith("每周专栏"):
+        return text
+    return "每周专栏：" + text
+
+
+def model_title(name):
+    text = (name or "模型").strip() or "模型"
+    return f"{text} 大模型排名"
+
+
+def home_description(boards, synced_at=""):
+    if not boards:
+        return "对照多份公开榜的大模型排名、开源模型排名、视频生成排名、编程与 Agent 排名和生图与修图排名。数据尚未同步；每天 12:00（上海）拉取，失败不填猜测名次。"
+    arena = next((b for b in boards if b.get("page") == "rank" and b.get("key") == "arena"), None)
+    tops = top_model_names(arena, 1) if arena else []
+    base = (
+        f"对照 {len(boards)} 张公开榜的大模型排名、开源模型排名、视频生成排名、编程与 Agent 排名和生图与修图排名，"
+        "不另算综合名次。每天 12:00（上海）同步，名次变化才记历史快照。"
+    )
+    return _with_fresh(base, synced_at, tops)
+
+
+def section_description(group, boards, synced_at=""):
+    items = [b for b in boards or [] if b.get("page") == group]
+    count = len(items)
+    lead = items[0] if items else None
+    tops = top_model_names(lead, 1) if lead else []
+    updated = synced_at
+    if items:
+        stamps = [str(b.get("rows_at") or b.get("fetched_at") or "") for b in items]
+        stamps = [s for s in stamps if s]
+        if stamps:
+            updated = max(stamps)
+    if group == "rank":
+        base = f"模型排名按来源分开，当前 {count} 张，闭源与开放权重都在。各榜分数不能换算。每天中午同步，名次变化才留快照。"
+    elif group == "open":
+        base = f"开源模型排名当前 {count} 张，只留开放权重。有的页保留总榜原名次，有的页在子集里重排。每天中午同步。"
+    elif group == "video":
+        kinds = video_kind_labels(items)
+        what = "、".join(kinds) if kinds else "视频"
+        base = f"视频生成当前 {count} 张，收录{what}的公开名次，不能和聊天榜或开源榜的分数换算。每天中午同步，名次变化才留快照。"
+    elif group == "coding":
+        kinds = board_kind_labels(items, "coding", CODING_BOARD_ORDER)
+        what = "、".join(kinds) if kinds else "编程与 Agent"
+        base = f"编程与 Agent 当前 {count} 张，收录{what}的公开名次，不能和聊天榜或开源榜的分数换算。每天中午同步，名次变化才留快照。"
+    elif group == "image":
+        kinds = board_kind_labels(items, "image", IMAGE_BOARD_ORDER)
+        what = "、".join(kinds) if kinds else "生图与修图"
+        base = f"生图与修图当前 {count} 张，收录{what}的公开名次，不能和聊天榜、视频榜的分数换算。每天中午同步，名次变化才留快照。"
+    else:
+        base = "公开榜名次。每天 12:00（上海）同步，名次变化才记历史快照。"
+    return _with_fresh(base, updated, tops)
+
+
+def board_description(group, key, title, rows=None, columns=None, updated=""):
+    text = BOARD_DESC.get((group, key))
+    if not text:
+        name = (title or key or "这一页").strip()
+        text = f"{name}：该来源的公开名次。名次或排序用的分数有变化才记快照，不与其他榜换算。"
+    board = {"columns": columns or [], "rows": rows or []}
+    tops = top_model_names(board, 1) if rows else []
+    return _with_fresh(text, updated, tops)
+
+
+def models_description(count, groups=0, synced_at=""):
     if count <= 0:
         return "按模型查看各公开榜上的名次。现在还没有模型行，本站不另算综合分。"
     if groups:
-        return (
+        base = (
             f"按模型查看各公开榜上的当前名次，现有 {count} 页，按首字分成 {groups} 组。"
             "不同榜的名次不能平均，不另算综合分。"
         )
-    return f"按模型查看各公开榜上的当前名次，现有 {count} 页。不同榜的名次不能平均，不另算综合分。"
+    else:
+        base = f"按模型查看各公开榜上的当前名次，现有 {count} 页。不同榜的名次不能平均，不另算综合分。"
+    return _with_fresh(base, synced_at)
 
 
 def models_letter_title(bucket):
@@ -260,7 +488,7 @@ def models_letter_description(bucket, count):
     return f"{who}有 {count} 个。点进名字看各公开榜上的名次，不另算综合分。"
 
 
-def model_description(name, hits):
+def model_description(name, hits, updated=""):
     titles = []
     for hit in hits or []:
         title = str(hit.get("title") or "").strip()
@@ -269,16 +497,54 @@ def model_description(name, hits):
     if not titles:
         return f"{name} 的排名。当前没有可并排的名次，本站不另算综合分。"
     if len(titles) > 3:
-        return f"{name} 在 {len(titles)} 张公开榜上的名次并排。各榜分数不能换算，不另算综合分。"
-    shown = "」、「".join(titles)
-    text = f"{name}在「{shown}」上的名次并排。各榜分数不能换算，不另算综合分。"
-    if len(text) > 160:
-        return f"{name} 在 {len(titles)} 张公开榜上的名次并排。各榜分数不能换算，不另算综合分。"
-    return text
+        base = f"{name} 在 {len(titles)} 张公开榜上的名次并排。各榜分数不能换算，不另算综合分。"
+    else:
+        shown = "」、「".join(titles)
+        text = f"{name}在「{shown}」上的名次并排。各榜分数不能换算，不另算综合分。"
+        if len(text) > 160:
+            base = f"{name} 在 {len(titles)} 张公开榜上的名次并排。各榜分数不能换算，不另算综合分。"
+        else:
+            base = text
+    extra = []
+    first = next((hit for hit in hits or [] if str(hit.get("rank") or "").strip()), None)
+    if first:
+        extra.append(f"{first.get('title') or '其中一张榜'}第 {str(first.get('rank')).strip()} 名")
+    day = _day(updated)
+    if day:
+        extra.append("更新于 " + day)
+    if extra:
+        if not base.endswith("。"):
+            base += "。"
+        return base + "，".join(extra) + "。"
+    return base
 
 
-def blog_index_description():
-    return "每周一中午按当天已同步的名次写一篇，对照多张榜谁在前面。文章不随后续每日同步改写。"
+def blog_index_description(count=0, latest=""):
+    base = "每周一中午按当天已同步的名次写一篇，对照多张榜谁在前面。文章不随后续每日同步改写。"
+    extra = []
+    if count:
+        extra.append(f"现有 {count} 篇")
+    day = _day(latest)
+    if day:
+        extra.append("最近一篇写于 " + day)
+    if extra:
+        return base + "，".join(extra) + "。"
+    return base
+
+
+def blog_post_description(title, summary, published=""):
+    heading = (title or "专栏").strip() or "专栏"
+    text = (summary or "").strip()
+    if text and not text.startswith(heading):
+        base = f"{heading}。{text}"
+    else:
+        base = text or heading
+    day = _day(published)
+    if day and day not in base:
+        if not base.endswith("。"):
+            base += "。"
+        return base + "定稿于 " + day + "。"
+    return base
 
 
 def _sections(sections):
@@ -974,17 +1240,80 @@ def blog_index_prose(count):
         return _sections([
             ("专栏写什么", [
                 "专栏还没有文章。每周一中午同步之后写一篇，只用当时已经落在磁盘上的名次，不补后来的变化，也不编造分数。",
-                "一篇里会并排提到盲测、智力指数和开放权重；磁盘上已有视频生成榜时，新的一篇也会写这些榜。全表和历史快照仍在各榜页。",
+                "一篇里会并排提到盲测、智力指数和开放权重；磁盘上已有视频生成、编程与 Agent、生图与修图榜时，新的一篇也会写这些榜。全表和历史快照仍在各榜页。",
             ]),
         ])
     return _sections([
         ("专栏写什么", [
             "每周一中午的同步之后写一篇，只用当时已经落在磁盘上的名次，不补后来的变化，也不编造分数。"
-            "新的一篇并排看盲测、智力指数、能力指数、开放权重，以及当时已经落盘的视频生成榜，不是把某一张来源榜再贴一遍。",
+            "新的一篇并排看盲测、智力指数、能力指数、开放权重，以及当时已经落盘的视频生成、编程与 Agent、生图与修图榜，不是把某一张来源榜再贴一遍。",
             f"下面 {count} 篇。摘要里的名字和名次以那一期写入时的数据为准，之后的每日同步不会改这篇文章。"
             "要查全表和历史快照，进对应榜单页。",
         ]),
     ])
+
+
+def faq_html(items):
+    rows = [(q, a) for q, a in (items or []) if q and a]
+    if not rows:
+        return ""
+    parts = ['<div class="prose faq">', "<h2>常见问题</h2>"]
+    for question, answer in rows:
+        parts.append(f"<h3>{escape(question)}</h3>")
+        parts.append(f"<p>{escape(answer)}</p>")
+    parts.append("</div>")
+    return "".join(parts)
+
+
+def faq_items(group=""):
+    if not group:
+        return HOME_FAQ
+    return SECTION_FAQ.get(group) or ()
+
+
+def related_boards_html(group, key, boards):
+    items = list(boards or [])
+    same = []
+    cross = []
+    for board in items:
+        page = str(board.get("page") or "")
+        other = str(board.get("key") or "")
+        title = str(board.get("title") or other).strip()
+        if not page or not other or not title:
+            continue
+        href = f"/{page}/{other}"
+        if page == group and other == key:
+            continue
+        link = f'<a href="{escape(href)}">{escape(title)}</a>'
+        if page == group:
+            same.append(link)
+        elif page in ("rank", "open", "video", "coding", "image"):
+            if (group, key) == ("rank", "huggingface") and (page, other) == ("open", "huggingface"):
+                cross.append(link)
+            elif (group, key) == ("open", "huggingface") and (page, other) == ("rank", "huggingface"):
+                cross.append(link)
+            elif other == key or (group in ("rank", "open") and page in ("rank", "open") and other in ("arena", "artificial-analysis", "huggingface")):
+                cross.append(link)
+            elif group == "rank" and key == "arena" and page in ("video", "coding", "image") and other in ("arena", "webdev"):
+                cross.append(link)
+            elif group in ("video", "coding", "image") and page == "rank" and other == "arena":
+                cross.append(link)
+            elif group == "image" and page == "video" and other == "arena":
+                cross.append(link)
+    bits = []
+    if same:
+        bits.append("同一栏目：" + "、".join(same))
+    if cross:
+        bits.append("对照着看：" + "、".join(cross))
+    if not bits:
+        return ""
+    return (
+        '<div class="prose related">'
+        "<h2>相关榜单</h2>"
+        "<p>这些页的分数不能和本页换算，只适合对照同一模型在不同评测里的位置。</p>"
+        + "".join(f"<p>{bit}。</p>" for bit in bits)
+        + "</div>"
+    )
 
 
 def blog_post_note(published):
