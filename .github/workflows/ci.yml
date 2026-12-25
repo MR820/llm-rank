@@ -20,6 +20,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 tests/test_editorial.py
+          python3 tests/test_seo.py
           python3 tests/test_sync.py
           python3 tests/test_blog.py
           python3 tests/test_external_uptime.py
