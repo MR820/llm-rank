@@ -75,7 +75,7 @@ def _retryable_net(exc):
     return isinstance(exc, (ConnectionResetError, BrokenPipeError, OSError)) and "timed out" in str(exc).lower()
 
 
-def get(url, data=None, headers=None, timeout=40):
+def get(url, data=None, headers=None, timeout=40, attempts=None):
     h = {"User-Agent": UA, "Accept": "application/json,text/html,text/csv,*/*"}
     if headers:
         h.update(headers)
@@ -87,7 +87,8 @@ def get(url, data=None, headers=None, timeout=40):
         else:
             body = data
     last_exc = None
-    for attempt in range(GET_ATTEMPTS):
+    tries = GET_ATTEMPTS if attempts is None else max(1, int(attempts))
+    for attempt in range(tries):
         remain = time_left()
         if remain < 1:
             break
@@ -103,7 +104,7 @@ def get(url, data=None, headers=None, timeout=40):
         except Exception as exc:
             last_exc = exc
             retry = _retryable_http(exc) or _retryable_net(exc)
-            if not retry or attempt >= GET_ATTEMPTS - 1:
+            if not retry or attempt >= tries - 1:
                 raise
             sleep = 2 ** attempt
             if isinstance(exc, urllib.error.HTTPError) and exc.code == 429:
@@ -116,7 +117,7 @@ def get(url, data=None, headers=None, timeout=40):
             if sleep <= 0:
                 raise
             label = getattr(exc, "code", None) or exc
-            print(f"  retry {attempt + 1}/{GET_ATTEMPTS - 1} after {label}, sleep {sleep:.0f}s", flush=True)
+            print(f"  retry {attempt + 1}/{tries - 1} after {label}, sleep {sleep:.0f}s", flush=True)
             time.sleep(sleep)
     if last_exc:
         raise last_exc
@@ -229,8 +230,8 @@ def fetch_aa(open_only, cache=None):
     return format_aa(src, open_only)
 
 
-def hf_filter(url):
-    text = get(url, timeout=60)
+def hf_filter(url, timeout=60, attempts=None):
+    text = get(url, timeout=timeout, attempts=attempts)
     return json.loads(text)
 
 
@@ -238,6 +239,11 @@ ARENA_DATASET = "lmarena-ai/leaderboard-dataset"
 # Text boards stay at 40. The video overall list is short (about 50), so keep
 # the whole category unless it grows past this cap.
 VIDEO_ROW_LIMIT = 100
+# Coding, agent, and image overall lists are also short enough to keep in full
+# unless a category grows past this cap.
+SPECIALTY_ROW_LIMIT = 100
+# /rows returns every category, so the text board can exceed the old 2000 cap.
+ARENA_ROWS_CAP = 20000
 
 
 def arena_overall(rows_src):
@@ -250,7 +256,15 @@ def arena_overall(rows_src):
     return kept
 
 
-def load_arena_config(config, empty_error):
+def _arena_page(url, timeout=60, attempts=None):
+    data = hf_filter(url, timeout=timeout, attempts=attempts)
+    if "error" in data:
+        raise RuntimeError(data["error"])
+    return data
+
+
+def load_arena_config_filter(config):
+    """Read overall rows through the datasets-server filter endpoint."""
     rows_src = []
     offset = 0
     total = None
@@ -263,9 +277,11 @@ def load_arena_config(config, empty_error):
             "offset": offset,
             "length": 100,
         })
-        data = hf_filter("https://datasets-server.huggingface.co/filter?" + q)
-        if "error" in data:
-            raise RuntimeError(data["error"])
+        data = _arena_page(
+            "https://datasets-server.huggingface.co/filter?" + q,
+            timeout=15,
+            attempts=1,
+        )
         total = data.get("num_rows_total") or 0
         batch = data.get("rows") or []
         if not batch:
@@ -275,7 +291,48 @@ def load_arena_config(config, empty_error):
         offset += len(batch)
         if offset > 2000:
             break
-    rows_src = arena_overall(rows_src)
+    return arena_overall(rows_src)
+
+
+def load_arena_config_rows(config):
+    """Read every latest row, then keep the overall category locally.
+
+    The filter endpoint currently times out or returns 504. /rows stays up and
+    uses the same public dataset.
+    """
+    rows_src = []
+    offset = 0
+    total = None
+    while total is None or offset < total:
+        q = urllib.parse.urlencode({
+            "dataset": ARENA_DATASET,
+            "config": config,
+            "split": "latest",
+            "offset": offset,
+            "length": 100,
+        })
+        data = _arena_page("https://datasets-server.huggingface.co/rows?" + q)
+        total = data.get("num_rows_total") or 0
+        batch = data.get("rows") or []
+        if not batch:
+            break
+        for item in batch:
+            rows_src.append(item["row"])
+        offset += len(batch)
+        if offset > ARENA_ROWS_CAP:
+            break
+    return arena_overall(rows_src)
+
+
+def load_arena_config(config, empty_error):
+    rows_src = []
+    try:
+        rows_src = load_arena_config_filter(config)
+    except Exception as exc:
+        print(f"  arena filter {config} failed ({exc}); reading rows", flush=True)
+        rows_src = []
+    if not rows_src:
+        rows_src = load_arena_config_rows(config)
     if not rows_src:
         raise RuntimeError(empty_error)
     return rows_src
@@ -371,6 +428,378 @@ def fetch_video_arena(cache=None):
     )
 
 
+def format_arena_agent(rows_src, limit=SPECIALTY_ROW_LIMIT):
+    selected = list(rows_src)
+    selected.sort(key=lambda r: (r.get("rank") is None, r.get("rank") or 10**9))
+    cap = SPECIALTY_ROW_LIMIT if limit is None else int(limit)
+    if cap < 0:
+        cap = 0
+    rows = []
+    for i, r in enumerate(selected[:cap], 1):
+        score = r.get("score")
+        rows.append([
+            r.get("rank") or i,
+            r.get("model_name") or "",
+            r.get("organization") or "",
+            r.get("license") or "",
+            fmt_num(score, 3) if isinstance(score, (int, float)) else "",
+            int(r.get("session_count") or 0),
+            r.get("leaderboard_publish_date") or "",
+        ])
+    if not rows:
+        raise RuntimeError("没有读到 Arena Agent overall 行")
+    return rows, (selected and selected[0].get("leaderboard_publish_date")) or ""
+
+
+def fetch_arena_agent(cache=None):
+    def load():
+        return load_arena_config("agent", "没有读到 Arena Agent overall 行")
+
+    src = cache.once("arena-agent", load) if cache is not None else load()
+    return format_arena_agent(src)
+
+
+def fetch_arena_specialty(config, empty_error, cache=None, cache_key=""):
+    def load():
+        return load_arena_config(config, empty_error)
+
+    key = cache_key or config
+    src = cache.once(key, load) if cache is not None else load()
+    return format_arena(src, False, limit=SPECIALTY_ROW_LIMIT)
+
+
+ARENA_CODING_BOARDS = (
+    {
+        "key": "webdev",
+        "config": "webdev",
+        "cache": "arena-webdev",
+        "title": "LMSYS Chatbot Arena · WebDev",
+        "source_url": "https://arena.ai/leaderboard/webdev",
+        "about": "加州大学伯克利分校等机构发起的 Arena 网页开发盲测。匿名对比两份由同一需求生成的页面，用人类投票打出 Arena 分数。",
+        "empty": "没有读到 Arena WebDev overall 行",
+    },
+    {
+        "key": "agent",
+        "config": "agent",
+        "cache": "arena-agent",
+        "title": "LMSYS Chatbot Arena · Agent",
+        "source_url": "https://arena.ai/leaderboard/agent",
+        "about": "加州大学伯克利分校等机构发起的 Arena 智能体评测。按公开任务结果给出 Agent 分数，分数只在这一张表里比大小。",
+        "empty": "没有读到 Arena Agent overall 行",
+    },
+)
+ARENA_IMAGE_BOARDS = (
+    {
+        "key": "arena",
+        "config": "text_to_image",
+        "cache": "arena-text-to-image",
+        "title": "LMSYS Chatbot Arena · 文生图",
+        "source_url": "https://arena.ai/leaderboard/text-to-image",
+        "about": "加州大学伯克利分校等机构发起的 Arena 文生图盲测。匿名对比两张由文字生成的图片，用人类投票打出 Arena 分数。",
+        "empty": "没有读到 Arena 文生图 overall 行",
+    },
+    {
+        "key": "image-edit",
+        "config": "image_edit",
+        "cache": "arena-image-edit",
+        "title": "LMSYS Chatbot Arena · 图像编辑",
+        "source_url": "https://arena.ai/leaderboard/image-edit",
+        "about": "加州大学伯克利分校等机构发起的 Arena 图像编辑盲测。匿名对比两张编辑后的图片，用人类投票打出 Arena 分数。",
+        "empty": "没有读到 Arena 图像编辑 overall 行",
+    },
+)
+ARENA_SCORE_COLUMNS = ["排名", "模型", "机构", "许可", "Arena 分数", "票数", "榜单日期"]
+ARENA_AGENT_COLUMNS = ["排名", "模型", "机构", "许可", "Agent 分数", "会话数", "榜单日期"]
+
+
+def _arena_specialty_fetcher(spec, cache):
+    config = spec["config"]
+    empty = spec["empty"]
+    cache_key = spec["cache"]
+
+    def fetch():
+        if config == "agent":
+            return fetch_arena_agent(cache)
+        return fetch_arena_specialty(config, empty, cache, cache_key)
+
+    return fetch
+
+
+def parse_json_array(blob, start):
+    depth = 0
+    for index in range(start, len(blob)):
+        char = blob[index]
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+            if depth == 0:
+                try:
+                    return json.loads(blob[start:index + 1])
+                except json.JSONDecodeError:
+                    return None
+    return None
+
+
+def aa_image_table(html):
+    """Keep the displayed Elo table with the most recorded appearances."""
+    blob = unescape_next(html)
+    best = []
+    best_apps = -1
+    for match in re.finditer(r'\[\{"formatted":\{"rank":1,', blob):
+        table = parse_json_array(blob, match.start())
+        if not isinstance(table, list) or not table:
+            continue
+        parsed = []
+        appearances = 0
+        for item in table:
+            values = item.get("values") or {}
+            formatted = item.get("formatted") or {}
+            name = str(values.get("name") or "").strip()
+            if not name:
+                continue
+            creator = values.get("creator") or {}
+            org = creator.get("name") if isinstance(creator, dict) else ""
+            votes = values.get("appearances")
+            try:
+                votes = int(votes)
+            except (TypeError, ValueError):
+                votes = 0
+            appearances += votes
+            rank = formatted.get("rank")
+            if rank in (None, ""):
+                rank = values.get("rank")
+            parsed.append({
+                "rank": rank,
+                "name": name,
+                "org": org or "",
+                "open": bool(values.get("openWeightsUrl")),
+                "elo": values.get("elo"),
+                "votes": votes,
+                "released": formatted.get("released") or values.get("releaseDate") or "",
+            })
+        if parsed and appearances > best_apps:
+            best_apps = appearances
+            best = parsed
+    if not best:
+        raise RuntimeError("页面里没有解析到图像 Elo 表")
+    return best
+
+
+def format_aa_image(rows_src, limit=SPECIALTY_ROW_LIMIT):
+    selected = list(rows_src)
+    selected.sort(key=lambda r: (
+        r.get("rank") in (None, ""),
+        int(r.get("rank") or 10**9) if str(r.get("rank") or "").isdigit() else 10**9,
+        -(r.get("elo") or 0),
+    ))
+    cap = SPECIALTY_ROW_LIMIT if limit is None else int(limit)
+    if cap < 0:
+        cap = 0
+    rows = []
+    for i, r in enumerate(selected[:cap], 1):
+        rank = r.get("rank")
+        try:
+            rank = int(rank)
+        except (TypeError, ValueError):
+            rank = i
+        if rank <= 0:
+            rank = i
+        rows.append([
+            rank,
+            r.get("name") or "",
+            r.get("org") or "",
+            "开源权重" if r.get("open") else "闭源",
+            fmt_num(r.get("elo"), 1) if isinstance(r.get("elo"), (int, float)) else "",
+            int(r.get("votes") or 0),
+            r.get("released") or "",
+        ])
+    if not rows:
+        raise RuntimeError("页面里没有解析到图像 Elo 表")
+    return rows
+
+
+def fetch_aa_image(kind, cache=None):
+    urls = {
+        "text-to-image": "https://artificialanalysis.ai/image/leaderboard/text-to-image",
+        "editing": "https://artificialanalysis.ai/image/leaderboard/editing",
+    }
+    cache_keys = {
+        "text-to-image": "aa-image-t2i",
+        "editing": "aa-image-edit",
+    }
+    url = urls[kind]
+
+    def load():
+        html = get(url, timeout=60)
+        return aa_image_table(html)
+
+    src = cache.once(cache_keys[kind], load) if cache is not None else load()
+    return format_aa_image(src)
+
+
+def _enclosing_object(blob, pos, limit=30000):
+    depth = 0
+    start = None
+    for index in range(pos, max(-1, pos - limit), -1):
+        char = blob[index]
+        if char == "}":
+            depth += 1
+        elif char == "{":
+            if depth == 0:
+                start = index
+                break
+            depth -= 1
+    if start is None:
+        return None
+    depth = 0
+    end = None
+    for index in range(start, min(len(blob), start + limit)):
+        char = blob[index]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                end = index + 1
+                break
+    if end is None:
+        return None
+    try:
+        return json.loads(blob[start:end])
+    except json.JSONDecodeError:
+        return None
+
+
+def aa_coding_agents(html):
+    blob = unescape_next(html)
+    best = {}
+    for match in re.finditer(r'"displayLabel":"((?:\\.|[^"\\])*)"', blob):
+        obj = _enclosing_object(blob, match.start())
+        if not isinstance(obj, dict):
+            continue
+        if obj.get("isUnavailable"):
+            continue
+        label = str(obj.get("displayLabel") or "").strip()
+        score = obj.get("indexScore")
+        if not label or not isinstance(score, (int, float)):
+            continue
+        prev = best.get(label)
+        if prev is None or score > prev["score"]:
+            creator = obj.get("agentCreator") or {}
+            org = creator.get("name") if isinstance(creator, dict) else ""
+            mean = obj.get("mean") or {}
+            wall = mean.get("agentWallTimeSec") if isinstance(mean, dict) else None
+            best[label] = {
+                "name": label,
+                "org": org or obj.get("provider") or "",
+                "agent": obj.get("agentName") or "",
+                "score": float(score),
+                "wall": wall if isinstance(wall, (int, float)) else None,
+            }
+    rows_src = sorted(best.values(), key=lambda r: r["score"], reverse=True)
+    if not rows_src:
+        raise RuntimeError("页面里没有解析到编程智能体指数")
+    return rows_src
+
+
+def format_aa_coding(rows_src, limit=SPECIALTY_ROW_LIMIT):
+    cap = SPECIALTY_ROW_LIMIT if limit is None else int(limit)
+    if cap < 0:
+        cap = 0
+    rows = []
+    for i, r in enumerate(rows_src[:cap], 1):
+        rows.append([
+            i,
+            r.get("name") or "",
+            r.get("org") or "",
+            r.get("agent") or "",
+            fmt_num(r["score"] * 100, 1),
+            fmt_num(r.get("wall"), 0),
+        ])
+    if not rows:
+        raise RuntimeError("页面里没有解析到编程智能体指数")
+    return rows
+
+
+def fetch_aa_coding(cache=None):
+    def load():
+        html = get("https://artificialanalysis.ai/agents/coding-agents", timeout=60)
+        return aa_coding_agents(html)
+
+    src = cache.once("aa-coding-agents", load) if cache is not None else load()
+    return format_aa_coding(src)
+
+
+def tbench_rows(html):
+    blob = unescape_next(html)
+    marker = blob.find('"rows":')
+    if marker < 0:
+        raise RuntimeError("页面里没有 Terminal-Bench 行")
+    start = blob.find("[", marker)
+    table = parse_json_array(blob, start) if start >= 0 else None
+    if not isinstance(table, list) or not table:
+        raise RuntimeError("页面里没有 Terminal-Bench 行")
+    parsed = []
+    for item in table:
+        if not isinstance(item, dict):
+            continue
+        meta = item.get("metadata") or {}
+        metrics = item.get("metrics") or {}
+        model = meta.get("model_display") or {}
+        agent = meta.get("agent_display") or {}
+        org = meta.get("model_org") or {}
+        model_name = model.get("label") if isinstance(model, dict) else ""
+        agent_name = agent.get("label") if isinstance(agent, dict) else ""
+        if not model_name and not agent_name:
+            continue
+        label = " · ".join(part for part in (agent_name, model_name) if part)
+        accuracy = metrics.get("accuracy")
+        parsed.append({
+            "rank": item.get("rank"),
+            "name": label,
+            "org": (org.get("label") if isinstance(org, dict) else "") or "",
+            "agent": agent_name or "",
+            "accuracy": accuracy if isinstance(accuracy, (int, float)) else None,
+            "trials": metrics.get("n_trials") or item.get("n_trials") or "",
+            "date": meta.get("date") or "",
+        })
+    parsed.sort(key=lambda r: (r.get("rank") is None, r.get("rank") or 10**9))
+    if not parsed:
+        raise RuntimeError("页面里没有 Terminal-Bench 行")
+    return parsed
+
+
+def format_tbench(rows_src, limit=SPECIALTY_ROW_LIMIT):
+    cap = SPECIALTY_ROW_LIMIT if limit is None else int(limit)
+    if cap < 0:
+        cap = 0
+    rows = []
+    for i, r in enumerate(rows_src[:cap], 1):
+        rows.append([
+            r.get("rank") or i,
+            r.get("name") or "",
+            r.get("org") or "",
+            r.get("agent") or "",
+            fmt_num(float(r.get("accuracy")), 2) if isinstance(r.get("accuracy"), (int, float)) else "",
+            r.get("trials") if r.get("trials") != "" else "",
+            r.get("date") or "",
+        ])
+    if not rows:
+        raise RuntimeError("页面里没有 Terminal-Bench 行")
+    return rows
+
+
+def fetch_tbench(cache=None):
+    def load():
+        html = get("https://www.tbench.ai/leaderboard", timeout=40)
+        return tbench_rows(html)
+
+    src = cache.once("tbench", load) if cache is not None else load()
+    title = ""
+    return format_tbench(src), title
+
+
 def _arena_video_fetcher(spec, cache):
     config = spec["config"]
     empty = spec["empty"]
@@ -382,7 +811,16 @@ def _arena_video_fetcher(spec, cache):
     return fetch
 
 
-def load_hf_rows():
+def hf_keep(row):
+    try:
+        average = float(row.get("Average ⬆️") or 0)
+    except (TypeError, ValueError):
+        return False
+    flagged = row.get("Flagged")
+    return average > 40 and flagged is not True and str(flagged).lower() != "true"
+
+
+def load_hf_rows_filter():
     rows_src = []
     offset = 0
     total = None
@@ -395,7 +833,11 @@ def load_hf_rows():
             "offset": offset,
             "length": 100,
         })
-        data = hf_filter("https://datasets-server.huggingface.co/filter?" + q)
+        data = hf_filter(
+            "https://datasets-server.huggingface.co/filter?" + q,
+            timeout=15,
+            attempts=1,
+        )
         if "error" in data:
             raise RuntimeError(data["error"])
         total = data.get("num_rows_total") or 0
@@ -407,6 +849,47 @@ def load_hf_rows():
         offset += len(batch)
         if offset > 5000:
             break
+    return rows_src
+
+
+def load_hf_rows_table():
+    rows_src = []
+    offset = 0
+    total = None
+    while total is None or offset < total:
+        q = urllib.parse.urlencode({
+            "dataset": "open-llm-leaderboard/contents",
+            "config": "default",
+            "split": "train",
+            "offset": offset,
+            "length": 100,
+        })
+        data = hf_filter("https://datasets-server.huggingface.co/rows?" + q)
+        if "error" in data:
+            raise RuntimeError(data["error"])
+        total = data.get("num_rows_total") or 0
+        batch = data.get("rows") or []
+        if not batch:
+            break
+        for item in batch:
+            row = item["row"]
+            if hf_keep(row):
+                rows_src.append(row)
+        offset += len(batch)
+        if offset > 8000:
+            break
+    return rows_src
+
+
+def load_hf_rows():
+    rows_src = []
+    try:
+        rows_src = load_hf_rows_filter()
+    except Exception as exc:
+        print(f"  huggingface filter failed ({exc}); reading rows", flush=True)
+        rows_src = []
+    if not rows_src:
+        rows_src = load_hf_rows_table()
     if not rows_src:
         raise RuntimeError("没有读到 Open LLM Leaderboard 行")
     return rows_src
@@ -908,6 +1391,8 @@ def indexnow_targets(changed, boards=None, limit=INDEXNOW_MODEL_LIMIT):
         SITE + "/rank",
         SITE + "/open",
         SITE + "/video",
+        SITE + "/coding",
+        SITE + "/image",
         SITE + "/models",
         SITE + "/feed.xml",
         SITE + "/sitemap.xml",
@@ -1018,6 +1503,69 @@ def run():
         )
         for spec in ARENA_VIDEO_BOARDS
     ]
+    insert_at = next(i for i, item in enumerate(builders) if item[0] == "open")
+    extra = []
+    for spec in ARENA_CODING_BOARDS:
+        extra.append((
+            "coding",
+            spec["key"],
+            spec["title"],
+            spec["source_url"],
+            spec["about"],
+            list(ARENA_AGENT_COLUMNS if spec["key"] == "agent" else ARENA_SCORE_COLUMNS),
+            _arena_specialty_fetcher(spec, cache),
+        ))
+    extra.extend([
+        (
+            "coding",
+            "artificial-analysis",
+            "Artificial Analysis · 编程智能体",
+            "https://artificialanalysis.ai/agents/coding-agents",
+            "独立综合评测。下表按页面中的编程智能体指数从高到低，指数按来源 0 到 1 的分数乘以 100 写出，并带上单任务耗时。",
+            ["排名", "模型", "机构", "智能体", "编程智能体指数", "单任务耗时 秒"],
+            lambda: (fetch_aa_coding(cache), ""),
+        ),
+        (
+            "coding",
+            "terminal-bench",
+            "Terminal-Bench 4.1",
+            "https://www.tbench.ai/leaderboard",
+            "公开的终端任务评测。下表按来源给出的名次和解决率排列，模型和智能体写在同一行。",
+            ["排名", "模型", "机构", "智能体", "解决率 %", "试验次数", "日期"],
+            lambda: fetch_tbench(cache),
+        ),
+    ])
+    for spec in ARENA_IMAGE_BOARDS:
+        extra.append((
+            "image",
+            spec["key"],
+            spec["title"],
+            spec["source_url"],
+            spec["about"],
+            list(ARENA_SCORE_COLUMNS),
+            _arena_specialty_fetcher(spec, cache),
+        ))
+    extra.extend([
+        (
+            "image",
+            "artificial-analysis",
+            "Artificial Analysis · 文生图",
+            "https://artificialanalysis.ai/image/leaderboard/text-to-image",
+            "独立综合评测。下表按页面默认总表的 Elo 排列，并带上出场次数。同一页里还有按题材拆开的表，这里只收出场次数最多的那一张总表。",
+            ["排名", "模型", "机构", "权重", "Elo", "出场次数", "发布"],
+            lambda: (fetch_aa_image("text-to-image", cache), ""),
+        ),
+        (
+            "image",
+            "editing",
+            "Artificial Analysis · 图像编辑",
+            "https://artificialanalysis.ai/image/leaderboard/editing",
+            "同一个 Artificial Analysis 图像评测。这一页是图像编辑总表，按 Elo 排列，和文生图不是同一场对战。",
+            ["排名", "模型", "机构", "权重", "Elo", "出场次数", "发布"],
+            lambda: (fetch_aa_image("editing", cache), ""),
+        ),
+    ])
+    builders[insert_at:insert_at] = extra
     abouts = { (p, k): a for p, k, _t, _u, a, _c, _fn in builders }
     titles = { (p, k): t for p, k, t, _u, _a, _c, _fn in builders }
     urls = { (p, k): u for p, k, _t, u, _a, _c, _fn in builders }
@@ -1045,10 +1593,10 @@ def run():
     tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     tmp.replace(DATA)
     ok = sum(1 for b in boards if not b["error"])
-    failed = [f"{b['page']}/{b['key']}" for b in boards if b.get("error")]
+    failed_ids = [f"{b['page']}/{b['key']}" for b in boards if b.get("error")]
     line = f"wrote {DATA} ok={ok}/{len(boards)}"
-    if failed:
-        line += " fail=" + ",".join(failed)
+    if failed_ids:
+        line += " fail=" + ",".join(failed_ids)
     print(line, flush=True)
     changed = [item for item in boards if item.get("changed")]
     if changed:

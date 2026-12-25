@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from common import SITE, acquire_lock, model_slug, submit_indexnow
-from editorial import VIDEO_BOARD_ORDER
+from editorial import CODING_BOARD_ORDER, IMAGE_BOARD_ORDER, VIDEO_BOARD_ORDER
 
 DATA = Path("/var/lib/llm-rank/boards.json")
 POSTS = DATA.parent / "posts"
@@ -97,6 +97,50 @@ def video_paragraph(board, label):
     return f"{kind}的 {linked} 目前站上能读到的最前面是 {who}。这张表没有可读的 Arena 分数，这里不补分数。"
 
 
+def specialty_paragraph(board, label, score_column, note):
+    """One paragraph from a coding or image board already on disk."""
+    if not board:
+        return ""
+    named = []
+    for row in tops(board, 3):
+        if str(model_name(row, board)).strip():
+            named.append(row)
+    if not named:
+        return ""
+    title = str(board.get("title") or label)
+    linked = link_board(board.get("page") or "", board.get("key") or "", title)
+    who = "、".join(link_model(model_name(row, board)) for row in named)
+    scores = [cell_named(row, board, score_column) for row in named]
+    have_scores = all(score not in (None, "") for score in scores)
+    kind = html.escape(label)
+    if have_scores and len(named) >= 3:
+        shown = "、".join(html.escape(str(score)) for score in scores)
+        return f"{kind}的 {linked} 前三是 {who}。{html.escape(score_column)}分别是 {shown}。{note}"
+    if have_scores and len(named) == 1:
+        return (
+            f"{kind}的 {linked} 目前站上能读到的最前面是 {who}，"
+            f"{html.escape(score_column)} {html.escape(str(scores[0]))}。{note}"
+        )
+    if have_scores:
+        shown = "、".join(html.escape(str(score)) for score in scores)
+        return f"{kind}的 {linked} 目前站上能读到的最前面是 {who}。{html.escape(score_column)}分别是 {shown}。{note}"
+    return f"{kind}的 {linked} 目前站上能读到的最前面是 {who}。这张表没有可读的主分，这里不补分数。"
+
+
+CODING_SCORE = {
+    "webdev": "Arena 分数",
+    "agent": "Agent 分数",
+    "artificial-analysis": "编程智能体指数",
+    "terminal-bench": "解决率 %",
+}
+IMAGE_SCORE = {
+    "arena": "Arena 分数",
+    "image-edit": "Arena 分数",
+    "artificial-analysis": "Elo",
+    "editing": "Elo",
+}
+
+
 def write_post():
     data = json.loads(DATA.read_text(encoding="utf-8"))
     now = datetime.now(SH)
@@ -138,6 +182,14 @@ def write_post():
         video_board = boards.get(("video", key)) or {}
         if video_board:
             stale_boards.append((f"Arena {label}", video_board))
+    for key, label in CODING_BOARD_ORDER:
+        coding_board = boards.get(("coding", key)) or {}
+        if coding_board:
+            stale_boards.append((label, coding_board))
+    for key, label in IMAGE_BOARD_ORDER:
+        image_board = boards.get(("image", key)) or {}
+        if image_board:
+            stale_boards.append((label, image_board))
     for label, board in stale_boards:
         if board.get("kept_previous"):
             when = as_of(board) or "上一份有效数据"
@@ -241,6 +293,24 @@ def write_post():
 
     for key, label in VIDEO_BOARD_ORDER:
         paragraph = video_paragraph(boards.get(("video", key)) or {}, label)
+        if paragraph:
+            paragraphs.append(paragraph)
+    for key, label in CODING_BOARD_ORDER:
+        paragraph = specialty_paragraph(
+            boards.get(("coding", key)) or {},
+            label,
+            CODING_SCORE.get(key) or "主分",
+            "这张表的分数只在这一页里比，不能和聊天盲测的分数换算。",
+        )
+        if paragraph:
+            paragraphs.append(paragraph)
+    for key, label in IMAGE_BOARD_ORDER:
+        paragraph = specialty_paragraph(
+            boards.get(("image", key)) or {},
+            label,
+            IMAGE_SCORE.get(key) or "主分",
+            "这张表的分数只在这一页里比，不能和聊天盲测或视频生成的分数换算。",
+        )
         if paragraph:
             paragraphs.append(paragraph)
 
